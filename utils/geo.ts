@@ -200,8 +200,13 @@ function parsePois(pois: any): PoiItem[] {
  *
  * extensions=all 时 formatted_address 才会带上最近的 POI 名，
  * 实测能直接返回「福建省福州市晋安区新店镇维也纳智好酒店(福州火车站北广场店)」。
+ *
+ * 参数顺序固定为 (lon, lat)——与高德 location 的「经度,纬度」保持一致。
+ * 之前签名写成 (lat, lon) 而调用方按 (lon, lat) 传，导致经纬度对调：
+ * 高德对超出范围的纬度不报错，只返回 status=1 + 空 regeocode，
+ * 表现就是「定位成功但没拿到地址」。签名与 URL 同序后这类错位不可能再发生。
  */
-function byAmap(lat: number, lon: number): Promise<string> {
+function byAmap(lon: number, lat: number): Promise<string> {
 	return new Promise<string>((resolve, reject) => {
 		const url =
 			AMAP_BASE + '/geocode/regeo?key=' + AMAP_WS_KEY +
