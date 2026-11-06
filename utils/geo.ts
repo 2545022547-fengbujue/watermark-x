@@ -211,14 +211,20 @@ function byAmap(lat: number, lon: number): Promise<string> {
 			timeout: 8000,
 			success: (res) => {
 				const body = res.data as any
-				// 高德出错时 HTTP 也是 200，必须看 status
-				if (body == null || str(body.status) !== '1') {
-					reject(new Error(str(body != null ? body.info : '地址服务异常')))
+				// 高德出错时 HTTP 也是 200，必须看 status。
+				// 所有失败分支都带现场数据（坐标/状态码/高德原始信息），真机 toast 直接可判，不靠猜
+				if (body == null) {
+					reject(new Error('地址服务异常: 空响应 http=' + str(res.statusCode)))
+					return
+				}
+				if (str(body.status) !== '1') {
+					reject(new Error('地址服务失败: info=' + str(body.info) + ', infocode=' + str(body.infocode) + ', loc=' + lon + ',' + lat))
 					return
 				}
 				const r = body.regeocode as any
 				if (r == null) {
-					reject(new Error('没拿到地址'))
+					// status=1 但 regeocode 为空：典型于坐标无效（0,0/NaN/境外），把坐标打出来看
+					reject(new Error('没拿到地址(regeocode空): loc=' + lon + ',' + lat))
 					return
 				}
 
@@ -248,10 +254,10 @@ function byAmap(lat: number, lon: number): Promise<string> {
 						return
 					}
 				}
-				reject(new Error('没拿到地址'))
+				reject(new Error('没拿到地址(字段空): loc=' + lon + ',' + lat + ', fa=' + str(fa)))
 			},
-			fail: () => {
-				reject(new Error('地址服务请求失败'))
+			fail: (e) => {
+				reject(new Error('地址服务请求失败: ' + str(e != null ? e.errMsg : '')))
 			}
 		})
 	})
