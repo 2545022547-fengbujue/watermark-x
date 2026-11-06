@@ -610,38 +610,40 @@
 	})
 
 	// ---- 成品水印尺寸 ----
-	// 比例全部相对「时间字高 T」标定，T = 短边 × 0.078，数值取自小米相机原版水印实测后上调一档
-	const fsTime = computed<number>(() => Math.max(12, Math.round(shortSide.value * 0.078 * scaleFactor.value)))
+	// 比例全部相对「时间字高 T」标定，T = 短边 × 0.086，数值取自小米相机原版水印实测后上调
+	const fsTime = computed<number>(() => Math.max(12, Math.round(shortSide.value * 0.086 * scaleFactor.value)))
 	const fsDate = computed<number>(() => Math.max(7, Math.round(fsTime.value * 0.386)))
 	const fsWeek = computed<number>(() => Math.max(7, Math.round(fsTime.value * 0.458)))
 	const fsLoc = computed<number>(() => Math.max(8, Math.round(fsTime.value * 0.458)))
 	const padLeft = computed<number>(() => Math.round(shortSide.value * 0.0704))
 	const padBottom = computed<number>(() => Math.round(shortSide.value * 0.075))
-	const gapLine = computed<number>(() => Math.max(2, Math.round(fsTime.value * 0.506)))
+	// 竖线两侧留白。原值 0.506，时间和竖线之间空出半个字，看着散；收到 0.30 显得聚气。
+	const gapLine = computed<number>(() => Math.max(2, Math.round(fsTime.value * 0.30)))
 	const gapWeek = computed<number>(() => Math.max(1, Math.round(fsTime.value * 0.18)))
-	// 时间块到地址块的间隙。原值 0.60，实测（大字档）视觉上留出接近一整行字高，
-	// 时间和地址显得分家；收到 0.32 后约为半个字高，仍有余量不贴死。
-	const gapLoc = computed<number>(() => Math.max(2, Math.round(fsTime.value * 0.32)))
+	// 时间块到地址块的间隙。原值 0.60（视觉约 0.75 字高，两块分家）→ 0.32（约 0.47）→ 0.35，
+	// 加上两行的行高溢出，实际视觉空隙约半个字高。
+	const gapLoc = computed<number>(() => Math.max(2, Math.round(fsTime.value * 0.35)))
 	const locGap = computed<number>(() => Math.max(1, Math.round(fsTime.value * 0.15)))
-	const locW = computed<number>(() => Math.max(80, Math.round(shortSide.value * 0.62)))
+	// 地址行宽随字号一起放大：断行容量是「宽度 / 字号」，只放大字号会让长地址多断一行被截断。
+	const locW = computed<number>(() => Math.max(80, Math.round(shortSide.value * 0.70)))
 	// 第二行及之后更宽：第一行在区/街道断开，第二行能放下「XX酒店（XX店）」这种全称
-	const locW2 = computed<number>(() => Math.max(100, Math.round(shortSide.value * 0.80)))
+	const locW2 = computed<number>(() => Math.max(100, Math.round(shortSide.value * 0.88)))
 	const barW = computed<number>(() => Math.max(1, Math.round(fsTime.value * 0.072)))
 	const barH = computed<number>(() => Math.round(fsTime.value * 1.084))
 
 	// ---- 取景框水印（按取景区短边算） ----
-	const liveTime = computed<number>(() => Math.max(14, Math.round(liveShort.value * 0.078 * scaleFactor.value)))
+	const liveTime = computed<number>(() => Math.max(14, Math.round(liveShort.value * 0.086 * scaleFactor.value)))
 	const liveDate = computed<number>(() => Math.max(9, Math.round(liveTime.value * 0.386)))
 	const liveWeek = computed<number>(() => Math.max(9, Math.round(liveTime.value * 0.458)))
 	const liveLoc = computed<number>(() => Math.max(9, Math.round(liveTime.value * 0.458)))
 	const livePad = computed<number>(() => Math.max(8, Math.round(liveShort.value * 0.0704)))
 	const livePadB = computed<number>(() => Math.max(8, Math.round(liveShort.value * 0.075)))
-	const liveGapLine = computed<number>(() => Math.max(2, Math.round(liveTime.value * 0.506)))
+	const liveGapLine = computed<number>(() => Math.max(2, Math.round(liveTime.value * 0.30)))
 	const liveGapWeek = computed<number>(() => Math.max(1, Math.round(liveTime.value * 0.18)))
-	const liveGapLoc = computed<number>(() => Math.max(2, Math.round(liveTime.value * 0.32)))
+	const liveGapLoc = computed<number>(() => Math.max(2, Math.round(liveTime.value * 0.35)))
 	const liveLocGap = computed<number>(() => Math.max(1, Math.round(liveTime.value * 0.15)))
-	const liveLocW = computed<number>(() => Math.max(90, Math.round(liveShort.value * 0.62)))
-	const liveLocW2 = computed<number>(() => Math.max(110, Math.round(liveShort.value * 0.80)))
+	const liveLocW = computed<number>(() => Math.max(90, Math.round(liveShort.value * 0.70)))
+	const liveLocW2 = computed<number>(() => Math.max(110, Math.round(liveShort.value * 0.88)))
 	const liveBarW = computed<number>(() => Math.max(1, Math.round(liveTime.value * 0.072)))
 	const liveBarH = computed<number>(() => Math.round(liveTime.value * 1.084))
 
