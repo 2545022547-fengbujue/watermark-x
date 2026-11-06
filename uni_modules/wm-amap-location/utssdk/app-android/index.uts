@@ -20,6 +20,8 @@ export type LocationResult = {
 	lat: number
 	lon: number
 	msg: string
+	/** 定位精度（米），0 表示未知。>200 视为「大致位置」，页面应提示可能偏差 */
+	acc: number
 }
 
 export type LocationCallback = (res: LocationResult) => void
@@ -50,14 +52,14 @@ class OnceLocationListener extends AMapLocationListener {
 
 	private buildResult(loc?: AMapLocation): LocationResult {
 		if (loc == null) {
-			const r = { ok: false, lat: 0, lon: 0, msg: '定位返回为空' } as LocationResult
+			const r = { ok: false, lat: 0, lon: 0, msg: '定位返回为空', acc: 0 } as LocationResult
 			return r
 		}
 		if (loc.getErrorCode() == 0) {
-			const r = { ok: true, lat: loc.getLatitude(), lon: loc.getLongitude(), msg: '' } as LocationResult
+			const r = { ok: true, lat: loc.getLatitude(), lon: loc.getLongitude(), msg: '', acc: loc.getAccuracy() } as LocationResult
 			return r
 		}
-		const r = { ok: false, lat: 0, lon: 0, msg: '定位失败: ' + loc.getErrorInfo() + '(' + loc.getErrorCode().toString() + ')' } as LocationResult
+		const r = { ok: false, lat: 0, lon: 0, msg: '定位失败: ' + loc.getErrorInfo() + '(' + loc.getErrorCode().toString() + ')', acc: 0 } as LocationResult
 		return r
 	}
 
@@ -74,6 +76,9 @@ function startClient(callback: LocationCallback) {
 		const client = new AMapLocationClient(UTSAndroid.getAppContext()!)
 		const option = new AMapLocationClientOption()
 		option.setLocationMode(AMapLocationClientOption.AMapLocationMode.Hight_Accuracy)
+		// 定位模式固定为高精度混合：GPS + WiFi + 基站由 SDK 自行择优。
+		// 不启用 setGpsFirst —— 强制等 GPS 会让室内/车内长时间转圈，同样是负优化。
+		// 混合模式在室外照样能用上 GPS，配合下面的「取最近3秒最优」足够水印打卡。
 		// 单次定位取「最近3秒内精度最高的一次」，官方推荐；会自动置位 onceLocation
 		option.setOnceLocationLatest(true)
 		option.setNeedAddress(false)
@@ -90,7 +95,7 @@ function startClient(callback: LocationCallback) {
 		client.setLocationOption(option)
 		client.startLocation()
 	} catch (e: Exception) {
-		const r = { ok: false, lat: 0, lon: 0, msg: '定位初始化失败: ' + e.message } as LocationResult
+		const r = { ok: false, lat: 0, lon: 0, msg: '定位初始化失败: ' + e.message, acc: 0 } as LocationResult
 		callback(r)
 	}
 }
@@ -109,13 +114,13 @@ export function getLocationOnce(callback: LocationCallback): void {
 	// Android 6.0+ 动态权限
 	UTSAndroid.requestSystemPermission(UTSAndroid.getUniActivity()!, ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION'], function (allRight: boolean, grantedList: string[]) {
 		if (!allRight) {
-			const r = { ok: false, lat: 0, lon: 0, msg: '定位权限被拒绝' } as LocationResult
+			const r = { ok: false, lat: 0, lon: 0, msg: '定位权限被拒绝', acc: 0 } as LocationResult
 			callback(r)
 			return
 		}
 		startClient(callback)
 	}, function (doNotAskAgain: boolean, grantedList: string[]) {
-		const r = { ok: false, lat: 0, lon: 0, msg: '定位权限被拒绝' } as LocationResult
+		const r = { ok: false, lat: 0, lon: 0, msg: '定位权限被拒绝', acc: 0 } as LocationResult
 		callback(r)
 	})
 }

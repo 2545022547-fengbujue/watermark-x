@@ -113,8 +113,8 @@
 							v-for="s in sizes"
 							:key="s.key"
 							class="seg-i"
-							:class="{ on: sizeKey === s.key }"
-							@click="sizeKey = s.key"
+							:style="s.on ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f'"
+							@click="tapSize(s.key)"
 						>{{ s.label }}</text>
 					</view>
 				</view>
@@ -172,19 +172,13 @@
 	import { formatDate, formatTime, formatWeek, toDateValue } from '../../utils/watermark'
 	import { locate } from '../../utils/geo'
 	import { takeMapPick } from '../../utils/store'
-	import { logI, logE } from '../../utils/logger'
+	import { logI, logW, logE } from '../../utils/logger'
 
 	const SIZE_MAP = new Map<string, number>([
 		['small', 0.8],
 		['medium', 1.0],
 		['large', 1.25]
 	])
-
-	const sizes = [
-		{ key: 'small', label: '小' },
-		{ key: 'medium', label: '中' },
-		{ key: 'large', label: '大' }
-	]
 
 	const photo = ref('')
 	const rawPath = ref('')      // 相机原始照片，手动旋转时始终基于它，避免反复压缩
@@ -197,6 +191,37 @@
 	const now = ref(new Date())
 	const location = ref('')
 	const sizeKey = ref('medium')
+
+	/**
+	 * 切换档位。原先写在模板里的内联赋值（sizeKey = s.key）没法埋点，搬进函数后能记一条日志。
+	 * 注意 sizes 必须是 computed 数组，否则 v-for 的循环体不会重渲染（原因见 docs 14.1）。
+	 */
+	function tapSize(k: string): void {
+		logI('UI', '点击档位 ' + k + '（点前 ' + sizeKey.value + '）')
+		sizeKey.value = k
+	}
+
+	/** 分段按钮的一项，on 提前算好 */
+	type SizeItem = {
+		key: string
+		label: string
+		on: boolean
+	}
+
+	/**
+	 * 三个档位。「是否选中」算进数据里，不再让模板在 v-for 循环体里去比较
+	 * sizeKey —— 实测那种写法点了不刷新：日志证明事件到了、sizeKey 也变了，
+	 * 但按钮样式一动不动（编译器没有追踪循环体里对 sizeKey 的依赖）。
+	 * 改成 computed 数组后，sizeKey 一变数组就整体重建，v-for 必然会重新渲染。
+	 */
+	const sizes = computed<SizeItem[]>(() => {
+		const cur = sizeKey.value
+		return [
+			{ key: 'small', label: '小', on: cur === 'small' } as SizeItem,
+			{ key: 'medium', label: '中', on: cur === 'medium' } as SizeItem,
+			{ key: 'large', label: '大', on: cur === 'large' } as SizeItem
+		]
+	})
 	const facing = ref('back')
 	const flashMode = ref('auto')
 	const locating = ref(false)
@@ -594,7 +619,9 @@
 	const padBottom = computed<number>(() => Math.round(shortSide.value * 0.075))
 	const gapLine = computed<number>(() => Math.max(2, Math.round(fsTime.value * 0.506)))
 	const gapWeek = computed<number>(() => Math.max(1, Math.round(fsTime.value * 0.18)))
-	const gapLoc = computed<number>(() => Math.max(2, Math.round(fsTime.value * 0.60)))
+	// 时间块到地址块的间隙。原值 0.60，实测（大字档）视觉上留出接近一整行字高，
+	// 时间和地址显得分家；收到 0.32 后约为半个字高，仍有余量不贴死。
+	const gapLoc = computed<number>(() => Math.max(2, Math.round(fsTime.value * 0.32)))
 	const locGap = computed<number>(() => Math.max(1, Math.round(fsTime.value * 0.15)))
 	const locW = computed<number>(() => Math.max(80, Math.round(shortSide.value * 0.62)))
 	// 第二行及之后更宽：第一行在区/街道断开，第二行能放下「XX酒店（XX店）」这种全称
@@ -611,7 +638,7 @@
 	const livePadB = computed<number>(() => Math.max(8, Math.round(liveShort.value * 0.075)))
 	const liveGapLine = computed<number>(() => Math.max(2, Math.round(liveTime.value * 0.506)))
 	const liveGapWeek = computed<number>(() => Math.max(1, Math.round(liveTime.value * 0.18)))
-	const liveGapLoc = computed<number>(() => Math.max(2, Math.round(liveTime.value * 0.60)))
+	const liveGapLoc = computed<number>(() => Math.max(2, Math.round(liveTime.value * 0.32)))
 	const liveLocGap = computed<number>(() => Math.max(1, Math.round(liveTime.value * 0.15)))
 	const liveLocW = computed<number>(() => Math.max(90, Math.round(liveShort.value * 0.62)))
 	const liveLocW2 = computed<number>(() => Math.max(110, Math.round(liveShort.value * 0.80)))
@@ -627,7 +654,6 @@
 		'width:' + liveBarW.value + 'px;height:' + liveBarH.value + 'px;margin-left:' + liveGapLine.value + 'px;margin-right:' + liveGapLine.value + 'px;'
 	)
 
-	let resizeCb: any = null
 	let accCb: any = null
 
 	onReady(() => {
@@ -641,15 +667,16 @@
 		doLocate()
 		measureStage()
 		startTiltWatch()
+	})
 
-		// 横竖屏切换后重测，否则字号和成品尺寸还停在旧值
-		resizeCb = (res: any) => {
-			setTimeout(() => {
-				measureStage()
-				if (photo.value.length > 0) layoutShot()
-			}, 200)
-		}
-		uni.onWindowResize(resizeCb)
+	// 横竖屏切换后重测，否则字号和成品尺寸还停在旧值。
+	// 原先写的是 uni.onWindowResize —— uni-app x 的 App 端没有这个函数（运行时报
+	// "uni.onWindowResize is not a function" 并让 onReady 中断），要用页面生命周期 onResize。
+	onResize(() => {
+		setTimeout(() => {
+			measureStage()
+			if (photo.value.length > 0) layoutShot()
+		}, 200)
 	})
 
 	// 横竖握持切换会改变取景框比例，重新量一次尺寸
@@ -658,10 +685,6 @@
 	})
 
 	onUnload(() => {
-		if (resizeCb != null) {
-			uni.offWindowResize(resizeCb)
-			resizeCb = null
-		}
 		stopTiltWatch()
 	})
 
@@ -721,7 +744,7 @@
 		setTimeout(() => measureStage(), 120)
 	}
 
-	/** 系统相机 ↔ 软件取景 切换 */
+	/** 系统相机 / 软件取景 切换 */
 	function toggleCamMode(): void {
 		camMode.value = camMode.value === 'system' ? 'inapp' : 'system'
 		setTimeout(() => measureStage(), 150)
@@ -757,15 +780,34 @@
 
 	/** 地点：两种取法放在一个入口里，点「定位」先问用哪种 */
 	function pickLocation(): void {
-		if (locating.value) return
+		logI('UI', 'click 定位入口')
+		if (locating.value) {
+			logW('UI', '正在定位中，忽略本次点击')
+			return
+		}
+		// 与云包完全一致的调用方式，只补日志：success / fail / complete 全打，
+		// 否则弹不出来时没有任何线索，分不清「没弹」「弹了没回调」「回调没进来」。
 		uni.showActionSheet({
 			itemList: ['自动定位', '地图选点'],
 			success: (r) => {
+				logI('UI', 'ActionSheet success tapIndex=' + r.tapIndex.toString())
 				if (r.tapIndex === 0) {
 					doLocate()
 				} else {
 					doMapPick()
 				}
+			},
+			fail: (e) => {
+				let d = ''
+				try {
+					d = JSON.stringify(e)
+				} catch (x) {
+					d = 'stringify失败'
+				}
+				logE('UI', 'ActionSheet fail: ' + d)
+			},
+			complete: () => {
+				logI('UI', 'ActionSheet complete')
 			}
 		})
 	}

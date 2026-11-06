@@ -1,9 +1,11 @@
 /**
- * 定位 / 地址解析 / POI 搜索 —— 全部走高德。
+ * 定位 / 地址解析 / POI 搜索。
  *
- * 坐标来自自研 UTS 插件 wm-amap-location（高德定位 SDK，直接出 gcj02）；
- * 地址解析 / POI 搜索走高德「Web 服务」HTTP 接口。
- * 只用到 Web 服务 key：AMAP_WS_KEY；Android 平台 key 配在插件的 AndroidManifest 里。
+ * 坐标来自系统定位（wgs84），本地转 gcj02，两个平台共用一条链路。
+ * 曾经用自研 UTS 插件走「高德定位 SDK」，但离线打包时 HBuilderX 只在云打包流程里
+ * 生成 UTS 方法注册表（UtsSdkModulesWmAmapLocationAutoRegister + UniUTSMethodRegister），
+ * 本地工程拿不到这两个类，JS 调用 getLocationOnce 会静默无回调（表现为一直「定位中」），
+ * 故改回系统定位。地址解析 / POI 搜索仍走高德「Web 服务」HTTP 接口，只用 AMAP_WS_KEY。
  *
  * 搜索的关键取舍：
  *   place/around 只在坐标周边半径内找，手机定位一旦漂到别的区，就会返回
@@ -15,7 +17,7 @@
 // #ifdef APP-ANDROID
 import { getLocationOnce, LocationResult } from '../uni_modules/wm-amap-location'
 // #endif
-import { logI, logE } from './logger'
+import { logI, logW, logE } from './logger'
 
 const AMAP_WS_KEY = 'a1c7165ad45beced20b8cf8dd1f36d11'
 
@@ -280,7 +282,7 @@ function byAmap(lon: number, lat: number): Promise<string> {
 	})
 }
 
-/** 设备定位坐标结果（gcj02）。平台差异收敛在此：Android 走自研插件，鸿蒙走系统定位 */
+/** 设备定位坐标结果（gcj02） */
 export type GcjResult = {
 	ok: boolean
 	lat: number
@@ -289,23 +291,155 @@ export type GcjResult = {
 }
 
 /**
- * 拿设备当前坐标（gcj02），平台差异的唯一入口，页面不要直接碰 uni.getLocation。
+ * wgs84 -> gcj02（国测局加密坐标）。
  *
- * Android：自研 UTS 插件 wm-amap-location（高德定位 SDK）。
+ * Android 系统定位只输出 wgs84（官方文档明确 gcj02 需三方定位 SDK），
+ * 而高德 Web 接口（逆地理 / POI 距离）要 gcj02，直接喂 wgs84 会偏 300~500 米。
+ * 这是国测局公开算法，国内误差 1~2 米，水印场景无感；境外坐标原样返回。
+ */
+const GCJ_A = 6378245.0
+const GCJ_EE = 0.00669342162296594323
+const GCJ_PI = 3.14159265358979324
+
+function outOfChina(lat: number, lon: number): boolean {
+	return lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271
+}
+
+function gcjTransformLat(x: number, y: number): number {
+	let ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x))
+	ret += (20.0 * Math.sin(6.0 * x * GCJ_PI) + 20.0 * Math.sin(2.0 * x * GCJ_PI)) * 2.0 / 3.0
+	ret += (20.0 * Math.sin(y * GCJ_PI) + 40.0 * Math.sin(y / 3.0 * GCJ_PI)) * 2.0 / 3.0
+	ret += (160.0 * Math.sin(y / 12.0 * GCJ_PI) + 320.0 * Math.sin(y * GCJ_PI / 30.0)) * 2.0 / 3.0
+	return ret
+}
+
+function gcjTransformLon(x: number, y: number): number {
+	let ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x))
+	ret += (20.0 * Math.sin(6.0 * x * GCJ_PI) + 20.0 * Math.sin(2.0 * x * GCJ_PI)) * 2.0 / 3.0
+	ret += (20.0 * Math.sin(x * GCJ_PI) + 40.0 * Math.sin(x / 3.0 * GCJ_PI)) * 2.0 / 3.0
+	ret += (150.0 * Math.sin(x / 12.0 * GCJ_PI) + 300.0 * Math.sin(x / 30.0 * GCJ_PI)) * 2.0 / 3.0
+	return ret
+}
+
+function wgs2gcj(lat: number, lon: number): GcjResult {
+	if (outOfChina(lat, lon)) {
+		const r0 = { ok: true, lat: lat, lon: lon, msg: '' } as GcjResult
+		return r0
+	}
+	let dLat = gcjTransformLat(lon - 105.0, lat - 35.0)
+	let dLon = gcjTransformLon(lon - 105.0, lat - 35.0)
+	const radLat = lat / 180.0 * GCJ_PI
+	let magic = Math.sin(radLat)
+	magic = 1 - GCJ_EE * magic * magic
+	const sqrtMagic = Math.sqrt(magic)
+	dLat = (dLat * 180.0) / ((GCJ_A * (1 - GCJ_EE)) / (magic * sqrtMagic) * GCJ_PI)
+	dLon = (dLon * 180.0) / (GCJ_A / sqrtMagic * Math.cos(radLat) * GCJ_PI)
+	const r = { ok: true, lat: lat + dLat, lon: lon + dLon, msg: '' } as GcjResult
+	return r
+}
+
+/** 平台定位兜底：直接要 gcj02，交给平台/provider 自己处理 */
+function locateBySystem(onResult: (r: GcjResult) => void): void {
+	uni.getLocation({
+		// 不能用 wgs84 再本地转 gcj02：那条路拿的是裸系统 GPS，室内基本退化成基站，
+		// 偏几公里。直接要 gcj02 会交给平台的 provider（标准基座内置高德）去算，
+		// 和原始实现一致。
+		type: 'gcj02',
+		isHighAccuracy: true,
+		highAccuracyExpireTime: 8000,
+		success: (pos) => {
+			const acc = pos.accuracy != null ? pos.accuracy.toString() : '未知'
+			logI('LOC', '定位成功(平台 gcj02) lat=' + pos.latitude.toString() +
+				' lon=' + pos.longitude.toString() + ' acc=' + acc)
+			const r = { ok: true, lat: pos.latitude, lon: pos.longitude, msg: '' } as GcjResult
+			onResult(r)
+		},
+		fail: (e) => {
+			const m = str(e != null ? e.errMsg : '定位失败')
+			logE('LOC', '平台定位也失败: ' + m)
+			const r = { ok: false, lat: 0, lon: 0, msg: '定位失败: ' + m } as GcjResult
+			onResult(r)
+		}
+	})
+}
+
+/**
+ * 拿设备当前坐标（gcj02），页面不要直接碰 uni.getLocation。
+ *
+ * Android：自研 UTS 插件 wm-amap-location（高德定位 SDK，gcj02 直出）；
+ *          插件失败时自动降级系统定位（wgs84 + 本地转 gcj02），避免单点故障。
  * 鸿蒙：系统定位直出 gcj02（官方：纯血鸿蒙系统定位 wgs84/gcj02/逆地址解析全支持）。
  */
 export function getGcjCoords(source: string, onResult: (r: GcjResult) => void): void {
 	logI('LOC', '开始定位 (' + source + ')')
 	// #ifdef APP-ANDROID
-	getLocationOnce((res: LocationResult) => {
-		if (res.ok) {
-			logI('LOC', '定位成功 lat=' + res.lat.toString() + ' lon=' + res.lon.toString())
-		} else {
-			logE('LOC', '定位失败: ' + res.msg)
+	// 标准基座（HBuilderX 真机运行）里没有自研 UTS 插件的原生实现，
+	// getLocationOnce 会静默无回调，表现是一直「定位中」，永远走不到系统兜底。
+	// 官方文档：标准基座的 packageName 固定为 io.dcloud.uniappx，正式包是我们自己的包名。
+	let isStdBase = false
+	try {
+		const base = uni.getAppBaseInfo()
+		isStdBase = base.packageName === 'io.dcloud.uniappx'
+	} catch (e) {
+		isStdBase = false
+	}
+	if (isStdBase) {
+		logI('LOC', '标准基座运行，UTS 插件不可用，直接系统定位')
+		locateBySystem(onResult)
+		return
+	}
+
+	// 正式包里也留一道超时兜底：插件因为任何原因不回调时，页面不能一直转圈
+	let settled = false
+	let timer: any = 0
+	const fallback = (reason: string): void => {
+		if (settled) return
+		settled = true
+		if (timer != 0) {
+			clearTimeout(timer)
+			timer = 0
 		}
-		const r = { ok: res.ok, lat: res.lat, lon: res.lon, msg: res.msg } as GcjResult
-		onResult(r)
-	})
+		logE('LOC', '插件不可用，降级系统定位: ' + reason)
+		locateBySystem(onResult)
+	}
+	timer = setTimeout(() => {
+		fallback('10 秒无回调')
+	}, 10000)
+
+	try {
+		getLocationOnce((res: LocationResult) => {
+			// 插件回调的原始内容必须打全：曾出现 res.ok 读成 undefined 却无任何线索的情况，
+			// 只打 res.msg 会得到 undefined，无法区分「空对象」「UTSError」「字段名不符」。
+			let dump = ''
+			try {
+				dump = JSON.stringify(res)
+			} catch (e) {
+				dump = 'stringify失败'
+			}
+			logI('LOC', '插件回调 raw=' + dump)
+			if (res.ok) {
+				if (settled) return
+				settled = true
+				if (timer != 0) {
+					clearTimeout(timer)
+					timer = 0
+				}
+				logI('LOC', '定位成功(插件) lat=' + res.lat.toString() + ' lon=' + res.lon.toString() +
+					' acc=' + res.acc.toString())
+				// 精度差的地点绝不能静默接受：用户实测被 WiFi/基站定位甩到 5km 外的邻区，
+				// 页面据此可提示「请到室外重试」，日志也留证据。
+				if (res.acc > 200) {
+					logW('LOC', '定位精度偏低 acc=' + res.acc.toString() + 'm，可能偏差数百米以上')
+				}
+				const r = { ok: true, lat: res.lat, lon: res.lon, msg: '' } as GcjResult
+				onResult(r)
+				return
+			}
+			fallback(res.msg)
+		})
+	} catch (e) {
+		fallback('调用抛异常: ' + str(e))
+	}
 	// #endif
 	// #ifdef APP-HARMONY
 	uni.getLocation({

@@ -60,7 +60,52 @@
 			/* 包名。和简易版（com.chaihu.watermark）区分开，否则两个 app 装不到同一台手机上。
 			         上架前可以改，上架后就永久固定；改这里要同步改高德后台的 PackageName */
 			"packagename": "com.chaihu.watermarkx",
-			"modules": {},
+			/* 模块清单必须显式写全。
+			   原因：HBuilderX 5.34 的摇树会把这个字段重写成它「扫到」的模块，
+			   实测只认出 18 个，且漏掉了代码里明明调用了的 uni.showActionSheet。
+			   编译产物 manifest.json 里的 modules 会被运行时当作 API 白名单，
+			   不在表里的 API 直接静默失效（点击无反应、连 fail 回调都不进）。
+			   云包的编译产物没有 modules 字段，所以云端不受影响 —— 这是本地离线包
+			   和云包在「按钮没反应」上唯一对得上的差异点。
+			   新增 uni.xxx 调用后，这里要同步加一条，模块名 = SDK/libs 下 aar 去掉 -release.aar */
+			"modules": {
+				"uni-getAppBaseInfo": {},
+				"uni-getSystemInfo": {},
+				"uni-getDeviceInfo": {},
+				"uni-getElementById": {},
+				"uni-prompt": {},
+				"uni-showLoading": {},
+				"uni-loading": {},
+				"uni-modal": {},
+				"uni-actionSheet": {},
+				"uni-dialogPage": {},
+				"uni-exit": {},
+				"uni-storage": {},
+				"uni-accelerometer": {},
+				"uni-clipboard": {},
+				"uni-fileSystemManager": {},
+				"uni-shareWithSystem": {},
+				"uni-form": {},
+				"uni-network": {},
+				"uni-installApk": {},
+				"uni-media": {},
+				"uni-camera": {},
+				"uni-location": {},
+				"uni-rpx2px": {},
+				"uni-event": {},
+				"uni-theme": {},
+				"uni-privacy": {},
+				"uni-crash": {},
+				"uni-uasm": {},
+				"uni-arrayBufferToBase64": {},
+				"uni-base64ToArrayBuffer": {},
+				"uni-convert2AbsFullPath": {},
+				"uni-pullDownRefresh": {},
+				"uni-getAccessibilityInfo": {},
+				"uni-getAppAuthorizeSetting": {},
+				"uni-openAppAuthorizeSetting": {},
+				"uni-getSystemSetting": {}
+			},
 			/* 不再使用地图组件：地点搜索走高德 Web 服务接口，不需要原生地图 SDK */
 			"sdkConfigs": {},
 			"icons": {

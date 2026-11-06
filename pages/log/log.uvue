@@ -3,6 +3,7 @@
 		<view class="bar">
 			<text class="cnt">{{ countText }}</text>
 			<view class="spacer"></view>
+			<text class="btn" @click="runDiag">自检</text>
 			<text class="btn" @click="copyAll">复制</text>
 			<text class="btn accent" @click="exportAndShare">导出分享</text>
 			<text class="btn danger" @click="clearAll">清空</text>
@@ -14,7 +15,7 @@
 </template>
 
 <script setup lang="ts">
-	import { dumpRecent, dumpLogs, clearLogs, logCount, logI } from '../../utils/logger'
+	import { dumpRecent, dumpLogs, clearLogs, logCount, logI, logE } from '../../utils/logger'
 
 	const logText = ref('')
 	const countText = ref('')
@@ -24,6 +25,55 @@
 	function refresh(): void {
 		logText.value = dumpRecent(150)
 		countText.value = '共 ' + logCount().toString() + ' 条（页面显示最近 150 条，复制导出全量）'
+	}
+
+	/**
+	 * 自检：一次问清「这个包里哪些原生 API 真的能用」。
+	 * 排查「按钮没反应」时先点这个，日志里能直接看出死在哪一环。
+	 */
+	function runDiag(): void {
+		logI('DIAG', '===== 自检开始 =====')
+		// 1) 启动时 UTS 模块注册结果，由原生 UtsRegisterInitProvider 写入 files 目录
+		try {
+			const fsm = uni.getFileSystemManager()
+			const p = uni.env.USER_DATA_PATH + '/uts_register.txt'
+			const txt = fsm.readFileSync(p, 'utf-8') as string
+			logI('DIAG', '注册诊断: ' + txt)
+		} catch (e) {
+			logE('DIAG', '读注册诊断失败: ' + e.toString())
+		}
+		// 2) 基础信息（不走 UI）
+		try {
+			const si = uni.getSystemInfo()
+			logI('DIAG', 'getSystemInfo OK platform=' + si.platform)
+		} catch (e) {
+			logE('DIAG', 'getSystemInfo FAIL: ' + e.toString())
+		}
+		// 3) UI 类 API 逐个探活
+		uni.showToast({ title: '自检中', icon: 'none' })
+		logI('DIAG', 'showToast 已调用（屏幕应出现「自检中」）')
+		uni.showActionSheet({
+			itemList: ['自检A', '自检B'],
+			success: (r) => {
+				logI('DIAG', 'showActionSheet OK tap=' + r.tapIndex.toString())
+			},
+			fail: (e) => {
+				logE('DIAG', 'showActionSheet FAIL: ' + JSON.stringify(e))
+			},
+			complete: () => {
+				logI('DIAG', 'showActionSheet complete')
+			}
+		})
+		uni.getLocation({
+			type: 'wgs84',
+			success: (p) => {
+				logI('DIAG', 'getLocation OK ' + p.latitude.toString() + ',' + p.longitude.toString())
+			},
+			fail: (e) => {
+				logE('DIAG', 'getLocation FAIL: ' + JSON.stringify(e))
+			}
+		})
+		refresh()
 	}
 
 	function copyAll(): void {
