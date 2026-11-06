@@ -19,6 +19,15 @@
 				"navigationBarTextStyle": "white",
 				"backgroundColor": "#08080A"
 			}
+		},
+		{
+			"path": "pages/log/log",
+			"style": {
+				"navigationBarTitleText": "运行日志",
+				"navigationBarBackgroundColor": "#08080A",
+				"navigationBarTextStyle": "white",
+				"backgroundColor": "#08080A"
+			}
 		}
 	],
 	"globalStyle": {

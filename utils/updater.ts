@@ -20,6 +20,8 @@
 // CloudBase 静态托管（稳定默认域名，无需鉴权）。发版时只改 /wmx/ 目录下的文件。
 const UPDATE_BASE = 'https://tencent-yunkaifa2026-d4a512fd020-1409644358.tcloudbaseapp.com/wmx'
 
+import { logI, logW, logE } from './logger'
+
 export type UpdateInfo = {
 	versionName: string
 	versionCode: number
@@ -40,6 +42,7 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 		const info = uni.getAppBaseInfo()
 		const pkg = info.packageName != null ? info.packageName : ''
 		if (pkg === 'io.dcloud.uniappx') {
+			logI('UPD', '标准基座环境，跳过更新检测')
 			resolve(null)
 			return
 		}
@@ -47,12 +50,14 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 		const localCodeStr = info.appVersionCode != null ? str(info.appVersionCode) : '0'
 		const localCode = parseInt(localCodeStr)
 		if (isNaN(localCode)) {
+			logW('UPD', '本地版本号解析失败: ' + localCodeStr)
 			resolve(null)
 			return
 		}
 
 		// 加时间戳防缓存
 		const url = UPDATE_BASE + '/version.json?t=' + Date.now().toString()
+		logI('UPD', '检测更新: 本地 versionCode=' + localCodeStr)
 		uni.request({
 			url: url,
 			method: 'GET',
@@ -60,6 +65,7 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 			success: (res) => {
 				const body = res.data as any
 				if (body == null) {
+					logW('UPD', 'version.json 空响应 http=' + str(res.statusCode))
 					resolve(null)
 					return
 				}
@@ -69,20 +75,24 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 					try {
 						data = JSON.parse(body as string)
 					} catch (e) {
+						logW('UPD', 'version.json 解析失败')
 						resolve(null)
 						return
 					}
 				}
 				const remoteCode = parseInt(str(data.versionCode))
 				if (isNaN(remoteCode) || remoteCode <= localCode) {
+					logI('UPD', '已是最新 (远端=' + str(data.versionCode) + ')')
 					resolve(null)
 					return
 				}
 				const downloadUrl = str(data.url)
 				if (downloadUrl.length === 0) {
+					logW('UPD', '远端 url 为空')
 					resolve(null)
 					return
 				}
+				logI('UPD', '发现新版本 ' + str(data.versionName) + ' (' + remoteCode + ')')
 				resolve({
 					versionName: str(data.versionName),
 					versionCode: remoteCode,
@@ -91,7 +101,8 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 					force: str(data.force) === 'true' || data.force === true
 				} as UpdateInfo)
 			},
-			fail: () => {
+			fail: (e) => {
+				logW('UPD', '检测更新网络失败: ' + str(e != null ? e.errMsg : ''))
 				// 网络失败静默跳过，不打扰用户
 				resolve(null)
 			}
@@ -101,6 +112,7 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 
 /** 下载 APK 并拉起系统安装器 */
 export function downloadAndInstall(info: UpdateInfo): void {
+	logI('UPD', '开始下载: ' + info.url)
 	uni.showLoading({ title: '下载更新包' })
 	uni.downloadFile({
 		url: info.url,
@@ -108,17 +120,21 @@ export function downloadAndInstall(info: UpdateInfo): void {
 		success: (res) => {
 			uni.hideLoading()
 			if (res.statusCode !== 200) {
+				logE('UPD', '下载失败 http=' + str(res.statusCode))
 				uni.showToast({ title: '下载失败：' + res.statusCode, icon: 'none' })
 				return
 			}
+			logI('UPD', '下载完成，拉起安装器')
 			uni.installApk({
 				filePath: res.tempFilePath,
 				success: (_res) => {
+					logI('UPD', '安装器已拉起')
 					// 安装器拉起后应用进入后台，无需额外提示
 				},
 				fail: (err) => {
 					// 常见失败：用户未授权"安装未知应用"，系统会引导，这里只提示
 					const msg = err.errMsg != null ? err.errMsg : '安装失败'
+					logE('UPD', '安装失败: ' + msg)
 					uni.showModal({
 						title: '安装未完成',
 						content: '如果系统询问"允许安装未知应用"，请允许后重试。错误信息：' + msg,
@@ -131,6 +147,7 @@ export function downloadAndInstall(info: UpdateInfo): void {
 		fail: (err) => {
 			uni.hideLoading()
 			const msg = err.errMsg != null ? err.errMsg : '网络异常'
+			logE('UPD', '下载失败: ' + msg)
 			uni.showToast({ title: '下载失败：' + msg, icon: 'none' })
 		}
 	})

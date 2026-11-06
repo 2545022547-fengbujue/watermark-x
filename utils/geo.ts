@@ -12,7 +12,10 @@
  *   城市名拿不到时才退回周边检索。
  */
 
+// #ifdef APP-ANDROID
 import { getLocationOnce, LocationResult } from '../uni_modules/wm-amap-location'
+// #endif
+import { logI, logE } from './logger'
 
 const AMAP_WS_KEY = 'a1c7165ad45beced20b8cf8dd1f36d11'
 
@@ -213,17 +216,21 @@ function byAmap(lat: number, lon: number): Promise<string> {
 				const body = res.data as any
 				// 高德出错时 HTTP 也是 200，必须看 status。
 				// 所有失败分支都带现场数据（坐标/状态码/高德原始信息），真机 toast 直接可判，不靠猜
+				logI('REGE0', '逆地理响应 http=' + str(res.statusCode) + ' loc=' + lon + ',' + lat)
 				if (body == null) {
+					logE('REGE0', '空响应')
 					reject(new Error('地址服务异常: 空响应 http=' + str(res.statusCode)))
 					return
 				}
 				if (str(body.status) !== '1') {
+					logE('REGE0', 'status=' + str(body.status) + ' info=' + str(body.info) + ' infocode=' + str(body.infocode))
 					reject(new Error('地址服务失败: info=' + str(body.info) + ', infocode=' + str(body.infocode) + ', loc=' + lon + ',' + lat))
 					return
 				}
 				const r = body.regeocode as any
 				if (r == null) {
 					// status=1 但 regeocode 为空：典型于坐标无效（0,0/NaN/境外），把坐标打出来看
+					logE('REGE0', 'regeocode 为空')
 					reject(new Error('没拿到地址(regeocode空): loc=' + lon + ',' + lat))
 					return
 				}
@@ -231,6 +238,7 @@ function byAmap(lat: number, lon: number): Promise<string> {
 				// 正常情况：formatted_address 已经是完整地址 + POI 名
 				const fa = r.formatted_address
 				if (typeof fa === 'string' && (fa as string).length > 0) {
+					logI('REGE0', '地址: ' + (fa as string))
 					resolve(fa as string)
 					return
 				}
@@ -250,23 +258,73 @@ function byAmap(lat: number, lon: number): Promise<string> {
 						num
 					])
 					if (addr.length > 0) {
+						logI('REGE0', 'formatted_address 空，用地址组件拼出: ' + addr)
 						resolve(addr)
 						return
 					}
 				}
+				logE('REGE0', '地址字段全空 fa=' + str(fa))
 				reject(new Error('没拿到地址(字段空): loc=' + lon + ',' + lat + ', fa=' + str(fa)))
 			},
 			fail: (e) => {
-				reject(new Error('地址服务请求失败: ' + str(e != null ? e.errMsg : '')))
+				const m = str(e != null ? e.errMsg : '')
+				logE('REGE0', '请求失败: ' + m)
+				reject(new Error('地址服务请求失败: ' + m))
 			}
 		})
 	})
 }
 
-/** 定位并解析地址（主页面「定位」按钮用）。坐标来自高德定位插件（gcj02），地址解析走高德 Web */
+/** 设备定位坐标结果（gcj02）。平台差异收敛在此：Android 走自研插件，鸿蒙走系统定位 */
+export type GcjResult = {
+	ok: boolean
+	lat: number
+	lon: number
+	msg: string
+}
+
+/**
+ * 拿设备当前坐标（gcj02），平台差异的唯一入口，页面不要直接碰 uni.getLocation。
+ *
+ * Android：自研 UTS 插件 wm-amap-location（高德定位 SDK）。
+ * 鸿蒙：系统定位直出 gcj02（官方：纯血鸿蒙系统定位 wgs84/gcj02/逆地址解析全支持）。
+ */
+export function getGcjCoords(source: string, onResult: (r: GcjResult) => void): void {
+	logI('LOC', '开始定位 (' + source + ')')
+	// #ifdef APP-ANDROID
+	getLocationOnce((res: LocationResult) => {
+		if (res.ok) {
+			logI('LOC', '定位成功 lat=' + res.lat.toString() + ' lon=' + res.lon.toString())
+		} else {
+			logE('LOC', '定位失败: ' + res.msg)
+		}
+		const r = { ok: res.ok, lat: res.lat, lon: res.lon, msg: res.msg } as GcjResult
+		onResult(r)
+	})
+	// #endif
+	// #ifdef APP-HARMONY
+	uni.getLocation({
+		type: 'gcj02',
+		isHighAccuracy: true,
+		success: (pos) => {
+			logI('LOC', '定位成功(系统) lat=' + pos.latitude.toString() + ' lon=' + pos.longitude.toString())
+			const r = { ok: true, lat: pos.latitude, lon: pos.longitude, msg: '' } as GcjResult
+			onResult(r)
+		},
+		fail: (e) => {
+			const m = str(e != null ? e.errMsg : '定位失败')
+			logE('LOC', '定位失败(系统): ' + m)
+			const r = { ok: false, lat: 0, lon: 0, msg: m } as GcjResult
+			onResult(r)
+		}
+	})
+	// #endif
+}
+
+/** 定位并解析地址（主页面「定位」按钮用）。坐标来自 getGcjCoords，地址解析走高德 Web */
 export function locate(): Promise<LocateResult> {
 	return new Promise<LocateResult>((resolve) => {
-		getLocationOnce((res: LocationResult) => {
+		getGcjCoords('主页面', (res: GcjResult) => {
 			if (!res.ok) {
 				resolve({ ok: false, address: '', msg: res.msg })
 				return
@@ -413,14 +471,25 @@ function amapAround(keyword: string, lat: number, lon: number): Promise<PoiItem[
  */
 export function searchPlaces(keyword: string, lat: number, lon: number): Promise<PoiItem[]> {
 	const kw = stripSpaces(keyword.trim())
+	logI('SRCH', '搜索: ' + kw + (lat !== 0 || lon !== 0 ? ' (带定位加权)' : ''))
 
 	return amapInputTips(kw, lat, lon).then((tips) => {
-		if (tips.length > 0) return tips
+		if (tips.length > 0) {
+			logI('SRCH', '输入提示 ' + tips.length.toString() + ' 条')
+			return tips
+		}
+		logI('SRCH', '输入提示 0 条，退回文本检索')
 		return amapText(kw).then((list) => {
-			if (list.length > 0) return list
-			// 周边检索必须有有效坐标，否则参数非法
+			if (list.length > 0) {
+				logI('SRCH', '文本检索 ' + list.length.toString() + ' 条')
+				return list
+			}
+			logI('SRCH', '文本检索 0 条' + (lat === 0 && lon === 0 ? '（无坐标，结束）' : '，退回周边检索'))
 			if (lat === 0 && lon === 0) return list
-			return amapAround(kw, lat, lon)
+			return amapAround(kw, lat, lon).then((around) => {
+				logI('SRCH', '周边检索 ' + around.length.toString() + ' 条')
+				return around
+			})
 		})
 	})
 }

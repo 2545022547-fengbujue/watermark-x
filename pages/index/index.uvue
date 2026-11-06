@@ -54,6 +54,11 @@
 				</view>
 			</view>
 
+			<!-- 运行日志入口：查看/导出/分享日志文件 -->
+			<view v-if="photo.length === 0" class="log-btn" :style="'top:' + hintTop + 'px'" @click="openLog">
+				<text class="log-btn-t">日志</text>
+			</view>
+
 			<!-- 拍完之后：成品块，截图存相册就截这块 -->
 			<view v-if="photo.length > 0" id="shot" class="shot" :style="shotStyle">
 				<image class="shot-img" :src="photo" mode="scaleToFill"></image>
@@ -167,6 +172,7 @@
 	import { formatDate, formatTime, formatWeek, toDateValue } from '../../utils/watermark'
 	import { locate } from '../../utils/geo'
 	import { takeMapPick } from '../../utils/store'
+	import { logI, logE } from '../../utils/logger'
 
 	const SIZE_MAP = new Map<string, number>([
 		['small', 0.8],
@@ -771,14 +777,21 @@
 	function doLocate(): void {
 		if (locating.value) return
 		locating.value = true
+		logI('UI', '点击定位按钮')
 		locate().then((r) => {
 			locating.value = false
 			if (r.ok) {
 				location.value = r.address
 			} else {
+				logE('UI', '定位按钮返回失败: ' + r.msg)
 				uni.showToast({ title: r.msg.length > 0 ? r.msg : '定位失败', icon: 'none' })
 			}
 		})
+	}
+
+	/** 打开运行日志页：查看/导出/分享 */
+	function openLog(): void {
+		uni.navigateTo({ url: '/pages/log/log' })
 	}
 
 	/** 快门：默认交给系统相机，辅助模式才用软件取景 */
@@ -817,6 +830,7 @@
 	 */
 	function pickBySystemCamera(): void {
 		busy.value = true
+		logI('CAM', '拉起系统相机')
 		uni.chooseImage({
 			count: 1,
 			sizeType: ['original'],
@@ -825,8 +839,10 @@
 				const path = res.tempFilePaths[0]
 				if (path == null || path.length === 0) {
 					busy.value = false
+					logI('CAM', '系统相机返回空路径')
 					return
 				}
+				logI('CAM', '系统相机返回: ' + path)
 				rawPath.value = path
 				adoptPhoto(path, false)
 			},
@@ -896,9 +912,11 @@
 			success: (info) => {
 				const w = info.width
 				const h = info.height
+				logI('CAM', '照片就绪 ' + w.toString() + 'x' + h.toString() + (checkOrient ? ' (需核对方向)' : ''))
 				if (checkOrient) {
 					const photoIsLandscape = w > h
 					if (shotLandscape.value !== photoIsLandscape) {
+						logI('CAM', '方向不符，自动旋转 270°')
 						rotateStep.value = 270
 						turnTo(path, 270)
 						return
@@ -907,6 +925,7 @@
 				applyPhoto(path, w, h)
 			},
 			fail: () => {
+				logE('CAM', '照片读取失败')
 				busy.value = false
 				uni.showToast({ title: '照片读取失败', icon: 'none' })
 			}
@@ -916,16 +935,19 @@
 	/** 转一次文件，拿到新路径后进成品 */
 	function turnTo(path: string, deg: number): void {
 		uni.showLoading({ title: '校正方向' })
+		logI('CAM', '旋转 ' + deg.toString() + '°: ' + path)
 		uni.compressImage({
 			src: path,
 			rotate: deg,
 			quality: 95,
 			success: (r) => {
 				uni.hideLoading()
+				logI('CAM', '旋转完成: ' + r.tempFilePath)
 				uni.getImageInfo({
 					src: r.tempFilePath,
 					success: (i2) => applyPhoto(r.tempFilePath, i2.width, i2.height),
 					fail: () => {
+						logE('CAM', '旋转后照片读取失败')
 						busy.value = false
 						uni.showToast({ title: '照片读取失败', icon: 'none' })
 					}
@@ -933,10 +955,12 @@
 			},
 			fail: () => {
 				uni.hideLoading()
+				logE('CAM', '旋转失败，用原图继续')
 				uni.getImageInfo({
 					src: path,
 					success: (i2) => applyPhoto(path, i2.width, i2.height),
 					fail: () => {
+						logE('CAM', '原图读取失败')
 						busy.value = false
 						uni.showToast({ title: '照片读取失败', icon: 'none' })
 					}
@@ -1118,6 +1142,19 @@
 		padding: 8px;
 		border-radius: 16px;
 		background-color: rgba(255, 255, 255, 0.08);
+	}
+
+	.log-btn {
+		position: absolute;
+		right: 62px;
+		padding: 8px 10px;
+		border-radius: 16px;
+		background-color: rgba(255, 255, 255, 0.08);
+	}
+
+	.log-btn-t {
+		color: rgba(255, 255, 255, 0.7);
+		font-size: 12px;
 	}
 
 	.cam-icon {

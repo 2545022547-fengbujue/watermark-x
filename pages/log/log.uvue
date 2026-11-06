@@ -1,0 +1,154 @@
+<template>
+	<view class="page">
+		<view class="bar">
+			<text class="cnt">{{ countText }}</text>
+			<view class="spacer"></view>
+			<text class="btn" @click="copyAll">复制</text>
+			<text class="btn accent" @click="exportAndShare">导出分享</text>
+			<text class="btn danger" @click="clearAll">清空</text>
+		</view>
+		<scroll-view class="list" scroll-y="true">
+			<text class="log-text">{{ logText }}</text>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { dumpRecent, dumpLogs, clearLogs, logCount, logI } from '../../utils/logger'
+
+	const logText = ref('')
+	const countText = ref('')
+
+	let timer: any = null
+
+	function refresh(): void {
+		logText.value = dumpRecent(150)
+		countText.value = '共 ' + logCount().toString() + ' 条（页面显示最近 150 条，复制导出全量）'
+	}
+
+	function copyAll(): void {
+		uni.setClipboardData({
+			data: dumpLogs(),
+			success: () => {
+				logI('UI', '日志已复制到剪贴板')
+				uni.showToast({ title: '已复制全部日志', icon: 'none' })
+				refresh()
+			},
+			fail: () => {
+				uni.showToast({ title: '复制失败', icon: 'none' })
+			}
+		})
+	}
+
+	function clearAll(): void {
+		uni.showModal({
+			title: '清空日志',
+			content: '确定清空全部日志？',
+			success: (r) => {
+				if (r.confirm) {
+					clearLogs()
+					refresh()
+				}
+			}
+		})
+	}
+
+	/** 导出 txt 文件并拉起系统分享面板（QQ/微信等安装在列表里自选） */
+	function exportAndShare(): void {
+		let path = ''
+		try {
+			const content = dumpLogs()
+			const d = new Date()
+			const p = (n: number, w: number): string => {
+				let s = n.toString()
+				while (s.length < w) s = '0' + s
+				return s
+			}
+			const stamp = p(d.getMonth() + 1, 2) + p(d.getDate(), 2) + '-' + p(d.getHours(), 2) + p(d.getMinutes(), 2) + p(d.getSeconds(), 2)
+			path = uni.env.USER_DATA_PATH + '/wmx_log_' + stamp + '.txt'
+			const fsm = uni.getFileSystemManager()
+			fsm.writeFileSync(path, content, 'utf-8')
+			logI('UI', '日志已导出: ' + path)
+		} catch (e: any) {
+			const msg = e != null && e.message != null ? e.message : '未知错误'
+			logE('UI', '日志导出失败: ' + msg)
+			uni.showToast({ title: '导出失败，已复制到剪贴板', icon: 'none' })
+			uni.setClipboardData({ data: dumpLogs() })
+			return
+		}
+
+		uni.shareWithSystem({
+			type: 'file',
+			summary: '水印相机运行日志',
+			filePaths: [path],
+			success: () => {
+				logI('UI', '已调起系统分享面板')
+			},
+			fail: (e) => {
+				const msg = e != null && e.errMsg != null ? e.errMsg : ''
+				logE('UI', '分享失败: ' + msg)
+				uni.showToast({ title: '分享不可用，日志已复制到剪贴板', icon: 'none' })
+				uni.setClipboardData({ data: dumpLogs() })
+			}
+		})
+	}
+
+	onLoad(() => {
+		logI('UI', '打开日志页')
+		refresh()
+		timer = setInterval(() => {
+			refresh()
+		}, 1000)
+	})
+
+	onUnload(() => {
+		if (timer != null) clearInterval(timer)
+	})
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		background-color: #08080A;
+	}
+
+	.bar {
+		flex-direction: row;
+		align-items: center;
+		padding: 10px 14px;
+	}
+
+	.cnt {
+		color: #888;
+		font-size: 12px;
+	}
+
+	.spacer {
+		flex: 1;
+	}
+
+	.btn {
+		color: #4A9EFF;
+		font-size: 14px;
+		padding: 6px 10px;
+	}
+
+	.accent {
+		color: #41B883;
+	}
+
+	.danger {
+		color: #E24B4A;
+	}
+
+	.list {
+		flex: 1;
+		padding: 0 14px 20px 14px;
+	}
+
+	.log-text {
+		color: #A8C7A0;
+		font-size: 11px;
+		line-height: 16px;
+	}
+</style>

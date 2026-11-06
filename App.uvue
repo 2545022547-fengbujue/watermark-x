@@ -1,5 +1,6 @@
 <script setup>
 	import { promptUpdate } from './utils/updater'
+	import { loadPersisted, logI, persist } from './utils/logger'
 
 	// #ifdef APP-ANDROID || APP-HARMONY
 	let firstBackTime = 0
@@ -7,6 +8,16 @@
 
 	onLaunch(() => {
 		console.log('App Launch')
+		// 恢复上次会话日志并记录本次启动
+		loadPersisted()
+		try {
+			const info = uni.getAppBaseInfo()
+			logI('APP', '启动 ' + (info.appVersionName != null ? info.appVersionName : '') +
+				' (' + (info.appVersionCode != null ? info.appVersionCode : '') + ') pkg=' + (info.packageName != null ? info.packageName : ''))
+		} catch (e) {
+			logI('APP', '启动（版本信息读取失败）')
+		}
+
 		// 启动 2 秒后检测更新（云端 version.json 比对 versionCode，弹窗确认后下载安装）
 		setTimeout(() => {
 			promptUpdate()
@@ -15,10 +26,13 @@
 
 	onAppShow(() => {
 		console.log('App Show')
+		logI('APP', '进入前台')
 	})
 
 	onAppHide(() => {
 		console.log('App Hide')
+		logI('APP', '退到后台')
+		persist()
 	})
 
 	// #ifdef APP-ANDROID || APP-HARMONY
