@@ -1,0 +1,262 @@
+<template>
+	<view class="page">
+		<!-- 搜索栏 -->
+		<view class="search-bar">
+			<view class="search-box">
+				<input
+					class="search-input"
+					v-model="keyword"
+					placeholder="搜索地点"
+					placeholder-class="ph"
+					confirm-type="search"
+					@confirm="doSearch"
+				/>
+				<text v-if="keyword.length > 0" class="clear" @click="clearKeyword">×</text>
+			</view>
+		</view>
+
+		<!-- 结果列表：整屏上下滑，点一条直接选中 -->
+		<scroll-view class="list" scroll-y="true">
+			<view
+				v-for="(p, i) in items"
+				:key="i"
+				class="item"
+				hover-class="item-hover"
+				@click="pick(p)"
+			>
+				<view class="item-main">
+					<text class="item-t">{{ p.name }}</text>
+					<text class="item-s">{{ p.address.length > 0 ? p.address : '　' }}</text>
+				</view>
+				<text v-if="p.distText.length > 0" class="item-d">{{ p.distText }}</text>
+			</view>
+
+			<view v-if="loading" class="tip">
+				<text class="tip-t">搜索中</text>
+			</view>
+			<view v-else-if="searched && items.length === 0" class="tip">
+				<text class="tip-t">没搜到相关地点</text>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { searchPlaces, cleanAddress, distanceMeters, PoiItem } from '../../utils/geo'
+	import { getLocationOnce, LocationResult } from '../../uni_modules/wm-amap-location'
+	import { mapPick } from '../../utils/store'
+
+	/** 列表里的一行：POI 信息 + 距离文案 */
+	type PoiRow = {
+		name: string
+		address: string
+		lat: number
+		lon: number
+		distM: number
+		distText: string
+	}
+
+	const keyword = ref('')
+	const loading = ref(false)
+	const searched = ref(false)
+	const pois = ref<PoiItem[]>([])
+
+	// 我的位置（设备定位），距离按它算；搜不到位置也不影响搜索，只是不显示距离
+	const myLat = ref(0)
+	const myLon = ref(0)
+	const hasMyLoc = ref(false)
+
+	/** 距离文案：不足 1 公里给米，超过给千米 */
+	function fmtDist(m: number): string {
+		if (m <= 0) return ''
+		if (m < 1000) return Math.round(m).toString() + '米'
+		const km = m / 1000
+		if (km >= 10) return Math.round(km).toString() + '千米'
+		const s = km.toFixed(1)
+		return (s.substring(s.length - 2) === '.0' ? s.substring(0, s.length - 2) : s) + '千米'
+	}
+
+	/**
+	 * 列表数据。
+	 * 高德返回的 distance 是相对搜索中心的，不是相对我，所以自己算；
+	 * 有定位时按距离升序排。
+	 */
+	const items = computed<PoiRow[]>(() => {
+		const out: PoiRow[] = []
+
+		for (let i = 0; i < pois.value.length; i++) {
+			const p = pois.value[i]
+			const d = hasMyLoc.value ? distanceMeters(myLat.value, myLon.value, p.lat, p.lon) : p.distance
+
+			out.push({
+				name: p.name,
+				address: p.address,
+				lat: p.lat,
+				lon: p.lon,
+				distM: d,
+				distText: fmtDist(d)
+			} as PoiRow)
+		}
+		if (hasMyLoc.value) {
+			out.sort((a: PoiRow, b: PoiRow): number => a.distM - b.distM)
+		}
+		return out
+	})
+
+	onReady(() => {
+		loadMyLocation()
+	})
+
+	function loadMyLocation(): void {
+		getLocationOnce((res: LocationResult) => {
+			if (res.ok) {
+				myLat.value = res.lat
+				myLon.value = res.lon
+				hasMyLoc.value = true
+			}
+		})
+	}
+
+	/** 输入停下来 300ms 自动搜，不用按键盘上的搜索键 */
+	let timer: any = null
+	watch(keyword, () => {
+		if (timer != null) clearTimeout(timer)
+		if (keyword.value.trim().length === 0) {
+			pois.value = []
+			searched.value = false
+			return
+		}
+		timer = setTimeout(() => {
+			doSearch()
+		}, 300)
+	})
+
+	function clearKeyword(): void {
+		keyword.value = ''
+	}
+
+	function doSearch(): void {
+		const k = keyword.value.trim()
+		if (k.length === 0) return
+		runSearch(k)
+	}
+
+	// 请求序号：输入快时会有多个请求同时飞，只认最后一个的结果
+	let seq = 0
+
+	function runSearch(k: string): void {
+		seq = seq + 1
+		const mine = seq
+		loading.value = true
+
+		searchPlaces(k, myLat.value, myLon.value)
+			.then((list) => {
+				if (mine !== seq) return
+				loading.value = false
+				searched.value = true
+				pois.value = list
+			})
+			.catch((e: Error) => {
+				if (mine !== seq) return
+				loading.value = false
+				searched.value = true
+				uni.showToast({ title: e.message, icon: 'none' })
+			})
+	}
+
+	/** 点一条结果直接选中返回 */
+	function pick(p: PoiRow): void {
+		const base = p.address
+		const full = base.length === 0 ? p.name : (base.indexOf(p.name) >= 0 ? base : base + p.name)
+		mapPick.address = cleanAddress(full)
+		mapPick.has = true
+		uni.navigateBack()
+	}
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		background-color: #08080a;
+	}
+
+	.search-bar {
+		flex-direction: row;
+		align-items: center;
+		padding: 10px 16px;
+	}
+
+	.search-box {
+		flex: 1;
+		flex-direction: row;
+		align-items: center;
+		height: 38px;
+		background-color: #17171c;
+		border-radius: 19px;
+		padding: 0 14px;
+	}
+
+	.search-input {
+		flex: 1;
+		font-size: 14px;
+		color: #e6e6ea;
+	}
+
+	.ph {
+		color: #45454e;
+	}
+
+	.clear {
+		font-size: 15px;
+		color: #5a5a64;
+		padding-left: 8px;
+	}
+
+	.list {
+		flex: 1;
+	}
+
+	.item {
+		flex-direction: row;
+		align-items: center;
+		padding: 12px 16px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: #16161b;
+	}
+
+	.item-hover {
+		background-color: #121217;
+	}
+
+	.item-main {
+		flex: 1;
+		margin-right: 12px;
+	}
+
+	.item-t {
+		font-size: 15px;
+		color: #e6e6ea;
+	}
+
+	.item-s {
+		font-size: 12px;
+		color: #6f6f7a;
+		margin-top: 3px;
+	}
+
+	.item-d {
+		font-size: 12px;
+		color: #6f6f7a;
+	}
+
+	.tip {
+		align-items: center;
+		padding: 24px 0;
+	}
+
+	.tip-t {
+		font-size: 12px;
+		color: #45454e;
+	}
+</style>

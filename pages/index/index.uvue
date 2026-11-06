@@ -1,0 +1,1451 @@
+<template>
+	<view class="app">
+		<!-- 取景区 -->
+		<view class="stage">
+			<!-- 默认不显示预览：留一个淡化的相机轮廓，用形状说明这里是拍照区 -->
+			<view v-if="photo.length === 0 && camMode === 'system'" class="stage-empty">
+				<view class="ghost-cam">
+					<view class="ghost-lens"></view>
+				</view>
+				<text class="ghost-t">系统相机</text>
+			</view>
+
+			<!-- 辅助：软件内实时取景（默认不显示，交给系统相机） -->
+			<view v-if="photo.length === 0 && camMode === 'inapp'" class="cam-box" :style="camBoxStyle">
+				<camera
+					id="cam"
+					class="cam"
+					:device-position="facing"
+					:flash="flashMode"
+					resolution="high"
+					photo-resolution="original"
+					@error="onCamError"
+				></camera>
+
+				<view class="wm-live" :style="liveBoxStyle">
+					<view class="wm-head">
+						<text class="wm-time" :style="'font-size:' + liveTime + 'px'">{{ timeText }}</text>
+						<view class="wm-bar" :style="liveBarStyle"></view>
+						<view class="wm-side">
+							<text class="wm-date" :style="'font-size:' + liveDate + 'px'">{{ dateText }}</text>
+							<text class="wm-week" :style="'font-size:' + liveWeek + 'px;margin-top:' + liveGapWeek + 'px'">{{ weekText }}</text>
+						</view>
+					</view>
+					<view class="wm-loc-box" :style="'margin-top:' + liveGapLoc + 'px'">
+						<text
+							v-for="(ln, i) in liveLocLines"
+							:key="i"
+							class="wm-loc"
+							:style="'font-size:' + liveLoc + 'px;width:' + (i === 0 ? liveLocW : liveLocW2) + 'px' + (i > 0 ? ';margin-top:' + liveLocGap + 'px' : '')"
+						>{{ ln }}</text>
+					</view>
+				</view>
+			</view>
+
+			<!-- 软件相机标识：和默认态的「系统相机」文字对称，一眼能分辨当前用哪个 -->
+			<view v-if="photo.length === 0 && camMode === 'inapp'" class="inapp-tag" :style="'top:' + hintTop + 'px'">
+				<text class="inapp-t">软件相机</text>
+			</view>
+
+			<!-- 取景方式切换：相机轮廓图标，实心表示正在用软件取景 -->
+			<view v-if="photo.length === 0" class="mode-btn" :style="'top:' + hintTop + 'px'" @click="toggleCamMode">
+				<view class="cam-icon" :class="{ on: camMode === 'inapp' }">
+					<view class="cam-lens" :class="{ on: camMode === 'inapp' }"></view>
+				</view>
+			</view>
+
+			<!-- 拍完之后：成品块，截图存相册就截这块 -->
+			<view v-if="photo.length > 0" id="shot" class="shot" :style="shotStyle">
+				<image class="shot-img" :src="photo" mode="scaleToFill"></image>
+				<view class="wm" :style="wmBoxStyle">
+					<view class="wm-head">
+						<text class="wm-time" :style="'font-size:' + fsTime + 'px'">{{ timeText }}</text>
+						<view class="wm-bar" :style="barStyle"></view>
+						<view class="wm-side">
+							<text class="wm-date" :style="'font-size:' + fsDate + 'px'">{{ dateText }}</text>
+							<text class="wm-week" :style="'font-size:' + fsWeek + 'px;margin-top:' + gapWeek + 'px'">{{ weekText }}</text>
+						</view>
+					</view>
+					<view class="wm-loc-box" :style="'margin-top:' + gapLoc + 'px'">
+						<text
+							v-for="(ln, i) in locLines"
+							:key="i"
+							class="wm-loc"
+							:style="'font-size:' + fsLoc + 'px;width:' + (i === 0 ? locW : locW2) + 'px' + (i > 0 ? ';margin-top:' + locGap + 'px' : '')"
+						>{{ ln }}</text>
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<!-- 控制面板：点顶部把手可收起，腾出取景面积 -->
+		<view class="panel">
+			<view class="handle" @click="togglePanel">
+				<view class="handle-bar"></view>
+			</view>
+			<view v-if="showPanel">
+				<view class="row">
+					<text class="k">日期</text>
+					<picker mode="date" :value="dateValue" @change="onDateChange">
+						<text class="v">{{ dateText }}</text>
+					</picker>
+					<picker mode="time" :value="timeText" @change="onTimeChange">
+						<text class="v">{{ timeText }}</text>
+					</picker>
+					<text class="act" @click="resetNow">此刻</text>
+				</view>
+
+				<view class="row">
+					<text class="k">地点</text>
+					<text class="v loc" :lines="1" @click="pickLocation">{{ locText }}</text>
+					<text class="act" @click="pickLocation">{{ locating ? '定位中' : '定位' }}</text>
+				</view>
+
+				<view class="row last">
+					<text class="k">大小</text>
+					<view class="seg">
+						<text
+							v-for="s in sizes"
+							:key="s.key"
+							class="seg-i"
+							:class="{ on: sizeKey === s.key }"
+							@click="sizeKey = s.key"
+						>{{ s.label }}</text>
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<!-- 操作 -->
+		<view class="actions" :style="'padding-bottom:' + (bottomInset + 18) + 'px'">
+			<template v-if="photo.length === 0">
+				<view v-if="camMode === 'inapp'" class="btn ghost small" hover-class="btn-hover" @click="switchCam">
+					<text class="btn-t">{{ facing === 'back' ? '前置' : '后置' }}</text>
+				</view>
+				<view class="btn primary" hover-class="btn-hover" @click="shoot">
+					<text class="btn-t dark">拍照</text>
+				</view>
+			</template>
+			<template v-else>
+				<view class="btn ghost" hover-class="btn-hover" @click="retake">
+					<text class="btn-t">重拍</text>
+				</view>
+				<view class="btn ghost" hover-class="btn-hover" @click="rotatePhoto">
+					<text class="btn-t">旋转</text>
+				</view>
+				<view class="btn primary" hover-class="btn-hover" @click="save">
+					<text class="btn-t dark">{{ saving ? '保存中…' : '保存' }}</text>
+				</view>
+			</template>
+		</view>
+		<!-- 系统相机提示 -->
+		<view v-if="showCamTip" class="mask">
+			<view class="dialog">
+				<text class="dlg-t">将打开系统相机拍照</text>
+
+				<view class="dlg-ck" @click="noTip = !noTip">
+					<view class="ck" :class="{ on: noTip }">
+						<view v-if="noTip" class="ck-dot"></view>
+					</view>
+					<text class="ck-t">不再提醒</text>
+				</view>
+
+				<view class="dlg-btns">
+					<view class="dlg-btn" hover-class="dlg-btn-hover" @click="cancelCamTip">
+						<text class="dlg-btn-t">取消</text>
+					</view>
+					<view class="dlg-btn primary" hover-class="dlg-btn-hover" @click="confirmCamTip">
+						<text class="dlg-btn-t dark">确定</text>
+					</view>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { formatDate, formatTime, formatWeek, toDateValue } from '../../utils/watermark'
+	import { locate } from '../../utils/geo'
+	import { takeMapPick } from '../../utils/store'
+
+	const SIZE_MAP = new Map<string, number>([
+		['small', 0.8],
+		['medium', 1.0],
+		['large', 1.25]
+	])
+
+	const sizes = [
+		{ key: 'small', label: '小' },
+		{ key: 'medium', label: '中' },
+		{ key: 'large', label: '大' }
+	]
+
+	const photo = ref('')
+	const rawPath = ref('')      // 相机原始照片，手动旋转时始终基于它，避免反复压缩
+	const imgW = ref(0)
+	const imgH = ref(0)
+	const boxW = ref(0)
+	const boxH = ref(0)
+	const stageW = ref(0)
+	const stageH = ref(0)
+	const now = ref(new Date())
+	const location = ref('')
+	const sizeKey = ref('medium')
+	const facing = ref('back')
+	const flashMode = ref('auto')
+	const locating = ref(false)
+	const saving = ref(false)
+	const busy = ref(false)
+	const showPanel = ref(true)
+
+	/**
+	 * 设备当前是不是横握着。
+	 * 加速度计读的是重力方向，不受系统「自动旋转」开关影响 —— 屏幕不转也能知道用户把手机横过来了。
+	 * 只用于顶部提示条，不参与照片方向判断（传感器坐标系各机型不一致，拿它转图会转歪）。
+	 */
+	const devLandscape = ref(false)
+	/** 按下快门那一刻取景框是不是横向的，用来判断照片要不要转 */
+	const shotLandscape = ref(false)
+	/**
+	 * 拍照方式。
+	 *   system —— 默认，调系统相机。方向、对焦、曝光全由系统负责，出图一定是正的，
+	 *             我们只管往上面画水印，不碰任何成像环节。
+	 *   inapp  —— 辅助，软件内实时取景，需要自己处理方向，坑多，所以只做可选。
+	 */
+	const camMode = ref('system')
+
+	/** 系统相机提示弹窗 */
+	const showCamTip = ref(false)
+	const noTip = ref(false)          // 弹窗里勾选状态（临时）
+	const tipDismissed = ref(false)   // 已经勾过「不再提醒」（持久化）
+
+	const dateText = computed<string>(() => formatDate(now.value))
+	const timeText = computed<string>(() => formatTime(now.value))
+	const weekText = computed<string>(() => formatWeek(now.value))
+	const dateValue = computed<string>(() => toDateValue(now.value))
+	// 地点为空时只报状态，不写操作说明 —— 右边的「定位」按钮已经把操作讲清楚了
+	const locText = computed<string>(() => {
+		if (location.value.length > 0) return location.value
+		return locating.value ? '定位中…' : '未定位'
+	})
+
+	/**
+	 * 一个字符占几个「字宽」：中文算 1，ASCII（数字、字母、括号）算 0.55。
+	 * 用来估算一行能塞多少字 —— 只按字符数算会把数字行算宽，导致溢出折行。
+	 */
+	function charUnits(ch: string): number {
+		if (ch.length === 0) return 0
+		return ch.charCodeAt(0) < 128 ? 0.55 : 1
+	}
+
+	function textUnits(s: string): number {
+		let u = 0
+		for (let i = 0; i < s.length; i++) u += charUnits(s.charAt(i))
+		return u
+	}
+
+	// ---------- 语义断行 v2 ----------
+	// 切点落在下列词内部 = 非法（"街道/广场/医院/服务中心"这类词不能拦腰切）
+	const IN_MARKS = ['街道', '大道', '大街', '小区', '新村', '社区', '工业区', '开发区', '园区',
+		'科技园', '软件园', '工业园', '产业园',
+		'广场', '大厦', '公寓', '宾馆', '酒店', '饭店', '医院', '学院', '大学', '中心', '公司', '集团',
+		'服务站', '卫生院', '营业部', '门市部', '事务所', '研究所', '工作室', '博物馆', '纪念馆',
+		'文化馆', '图书馆', '体育馆', '幼儿园', '服务中心', '交叉口', '卫生服务中心', '卫生服务站', '门诊部']
+	// 单字行政区划后缀（这些字后面是天然断点）
+	const ADMIN1 = '省市县区镇乡村盟旗'
+	// 道路后缀
+	const ROAD1 = '路街巷道'
+	const ROAD2 = ['大道', '大街']
+	// 楼栋单位字
+	const BLDG = '栋幢楼座'
+	// 数字（含中文数字——"一号院""七期"里的"一/七"）
+	const NUM = '0123456789一二三四五六七八九十'
+
+	function isDigitCh(ch: string): boolean {
+		return ch >= '0' && ch <= '9'
+	}
+
+	/** 切点是不是在某个左括号和它的右括号之间 */
+	function insideParen(s: string, c: number): boolean {
+		let depth = 0
+		for (let i = 0; i < c; i++) {
+			const ch = s.charAt(i)
+			if (ch === '(' || ch === '（') depth++
+			else if (ch === ')' || ch === '）') {
+				if (depth > 0) depth--
+			}
+		}
+		return depth > 0
+	}
+
+	/** 断点是不是落在某个词的中间（「街道」被切成「街/道」） */
+	function insideMark(s: string, c: number): boolean {
+		for (let m = 0; m < IN_MARKS.length; m++) {
+			const mk = IN_MARKS[m]
+			let i = s.indexOf(mk)
+			while (i >= 0) {
+				if (c > i && c < i + mk.length) return true
+				i = s.indexOf(mk, i + 1)
+			}
+		}
+		return false
+	}
+
+	/** s[c-1] 处是不是道路后缀（含两字后缀） */
+	function isRoadSuffixAt(s: string, c: number): boolean {
+		if (c <= 0) return false
+		if (ROAD1.indexOf(s.charAt(c - 1)) >= 0) return true
+		for (let m = 0; m < ROAD2.length; m++) {
+			const mk = ROAD2[m]
+			if (c - mk.length >= 0 && s.substring(c - mk.length, c) === mk) return true
+		}
+		return false
+	}
+
+	/**
+	 * 切点合法性（硬规则，全部通过才算合法断点）。
+	 *
+	 * 核心约束来自用户对 45 条标红地址的批注：
+	 * 道路和门牌号同行、门牌和楼栋同行、楼栋单元链不拆、括号组不拆、
+	 * 机构名（社区卫生服务中心）不拆、路名不拦腰切。
+	 */
+	function isLegalCut(s: string, c: number, noParenStart: boolean): boolean {
+		if (c <= 0 || c >= s.length) return false
+		const prev = s.charAt(c - 1)
+		const next = s.charAt(c)
+		if (insideParen(s, c)) return false
+		if (insideMark(s, c)) return false
+		// 行首不能是连词或左括号；行尾不能停在连词后面
+		if (next === '与' || next === '及' || next === '和') return false
+		if (noParenStart && (next === '(' || next === '（')) return false
+		if (prev === '与' || prev === '及' || prev === '和') return false
+		// 道路后缀 + 数字/附/方位段 -> 路号一体（"凤城三路东段10号"整段不拆）
+		if (isRoadSuffixAt(s, c)) {
+			if (isDigitCh(next) || next === '附') return false
+			if ('东南西北'.indexOf(next) >= 0 && c + 1 < s.length && s.charAt(c + 1) === '段') return false
+		}
+		// 号 + 楼栋层室院/数字/附 -> 门牌楼栋一体（"274号4楼""98号1幢""一号|院"不拆）
+		if (prev === '号') {
+			if (isDigitCh(next) || '楼栋幢座层单室附院'.indexOf(next) >= 0) return false
+		}
+		// 楼栋单元链："19栋|1楼"不拆
+		if (BLDG.indexOf(prev) >= 0 && isDigitCh(next)) return false
+		// 数字链：数字串内部、数字+楼栋字不拆（"1418|-50号""425|、427号""1010|6号"）
+		if (NUM.indexOf(prev) >= 0 && '楼栋幢座层米号单室-、院'.indexOf(next) >= 0) return false
+		if (prev === '-' && isDigitCh(next)) return false
+		if (NUM.indexOf(prev) >= 0 && NUM.indexOf(next) >= 0) return false
+		// 区 + 数字+栋幢楼 -> 小区楼栋一体（"一区40栋"；"余杭区|思凯路"不受影响）
+		if (prev === '区' && isDigitCh(next)) {
+			let j = c
+			while (j < s.length && isDigitCh(s.charAt(j))) j++
+			if (j < s.length && BLDG.indexOf(s.charAt(j)) >= 0) return false
+		}
+		// "XX社区|卫生服务" -> 社区属于机构名（社区卫生服务中心），不在这里断
+		if (c >= 2 && s.substring(c - 2, c) === '社区' && s.substring(c, c + 2) === '卫生') return false
+		// "向南50米|路西" -> 方位短语没说完
+		if (prev === '米' && next === '路') return false
+		// 行首不能是光杆道路字："下村|路""凤城三|路"——路名被拦腰截断
+		if (prev === '村' && ROAD1.indexOf(next) >= 0) return false
+		if ('东南西北一二三四五六七八九十'.indexOf(prev) >= 0 && ROAD1.indexOf(next) >= 0) return false
+		// 切点往后 4 字内出现道路后缀、且后缀后面不是数字/方位段 -> 切在路名中间
+		for (let k = 0; k <= 3; k++) {
+			if (c + k >= s.length) break
+			const ch = s.charAt(c + k)
+			let after = -1
+			if (ROAD1.indexOf(ch) >= 0) after = c + k + 1
+			else if (c + k + 1 < s.length) {
+				const two = s.substring(c + k, c + k + 2)
+				if (two === '大道' || two === '大街') after = c + k + 2
+			}
+			if (after >= 0) {
+				const na = after < s.length ? s.charAt(after) : ''
+				if (isDigitCh(na) || na === '附' || '东南西北'.indexOf(na) >= 0) break
+				return false
+			}
+		}
+		return true
+	}
+
+	/**
+	 * 切点分级（数值越小越优先）。
+	 * 1 地址段完成（号/米之后）  2 建筑单元完成（室层栋幢座楼/单元/闭括号/数字后接中文）
+	 * 3 行政区划后（省市区县镇乡村盟旗/街道/社区）  4 道路后  5 其他合法点
+	 */
+	function cutRank(s: string, c: number): number {
+		const prev = s.charAt(c - 1)
+		if (prev === '号' || prev === '米') return 1
+		if (prev === ')' || prev === '）') return 2
+		if ('室层栋幢座楼'.indexOf(prev) >= 0) return 2
+		if (c >= 2 && s.substring(c - 2, c) === '单元') return 2
+		// 数字/门牌结束后跟中文（"10106|汉城首创"）——楼栋号完了，POI 名开始。
+		// 只认 ASCII 数字：CJK 数字是词的一部分（"七期""一号院"），不算门牌结束
+		if (isDigitCh(prev)) {
+			const na = s.charAt(c)
+			if (na.length === 1 && !isDigitCh(na) && na !== '-' && NUM.indexOf(na) < 0) return 2
+		}
+		if (c >= 2) {
+			const two = s.substring(c - 2, c)
+			if (two === '街道' || two === '社区') return 3
+		}
+		if (ADMIN1.indexOf(prev) >= 0) return 3
+		if (isRoadSuffixAt(s, c)) return 4
+		return 5
+	}
+
+	/**
+	 * 短行回退：某行不到本行容量的 40% 时，与上一行合并后在合法点里重排。
+	 * 评分 = 断点等级×2 + 两行平衡度，等级优先、同级看平衡。
+	 */
+	function rebalance(lines: string[], caps: number[]): string[] {
+		for (let j = 1; j < lines.length; j++) {
+			const capJ = caps[j < caps.length ? j : caps.length - 1]
+			if (textUnits(lines[j]) >= capJ * 0.4) continue
+			const joined = lines[j - 1] + lines[j]
+			const capPrev = caps[j - 1 < caps.length ? j - 1 : caps.length - 1]
+			let best = -1
+			let bestScore = 1e9
+			for (let c = 2; c < joined.length; c++) {
+				if (!isLegalCut(joined, c, false)) continue
+				const lu = textUnits(joined.substring(0, c))
+				const ru = textUnits(joined.substring(c))
+				if (lu > capPrev || ru > capJ) continue
+				const score = cutRank(joined, c) * 2 + Math.abs(lu - ru)
+				if (score < bestScore) {
+					bestScore = score
+					best = c
+				}
+			}
+			if (best > 0) {
+				lines[j - 1] = joined.substring(0, best)
+				lines[j] = joined.substring(best)
+			}
+		}
+		return lines
+	}
+
+	/**
+	 * 按容量断行（v2，语义单元算法）。
+	 *
+	 * caps[0] 是第一行的容量，之后的行用 caps[1]（更宽）——第一行短、第二行长。
+	 * 每行在容量内选「等级最高、同级最靠后」的合法切点；等级权重 K=6，
+	 * 即断点等级差一级 ≈ 让出 6 字宽。短行由 rebalance 兜底。
+	 * 全部规则先用 1021 条真实地址压测、并按用户标红的 45 条样例验收。
+	 */
+	function wrapAddress(s: string, caps: number[], maxLines: number): string[] {
+		const out: string[] = []
+		let rest = s
+
+		while (rest.length > 0 && out.length < maxLines) {
+			const cap = caps[out.length < caps.length ? out.length : caps.length - 1]
+
+			if (textUnits(rest) <= cap) {
+				out.push(rest)
+				rest = ''
+				break
+			}
+
+			// 容量内最大切点
+			let maxCut = 0
+			let u = 0
+			for (let i = 0; i < rest.length; i++) {
+				const nu = u + charUnits(rest.charAt(i))
+				if (nu > cap) break
+				u = nu
+				maxCut = i + 1
+			}
+
+			// 两遍扫描：先全规则；找不到合法点就放开「行首括号」禁令。
+			// 不设深度下限：号/米结束的深切点是语义最优，交给评分权衡。
+			let bestCut = -1
+			let bestScore = 1e9
+			for (let pass = 0; pass < 2 && bestCut < 0; pass++) {
+				const noParenStart = pass === 0
+				let uc = u
+				for (let c = maxCut; c > 1; c--) {
+					if (isLegalCut(rest, c, noParenStart)) {
+						const score = cutRank(rest, c) * 6 + (cap - uc)
+						if (score < bestScore) {
+							bestScore = score
+							bestCut = c
+						}
+					}
+					uc -= charUnits(rest.charAt(c - 1))
+				}
+			}
+			if (bestCut < 0) bestCut = maxCut
+
+			out.push(rest.substring(0, bestCut))
+			rest = rest.substring(bestCut)
+		}
+
+		// 超过行数上限就全塞进最后一行，宁可它自己折，也不丢字
+		if (rest.length > 0) {
+			if (out.length === 0) out.push(rest)
+			else out[out.length - 1] = out[out.length - 1] + rest
+		}
+		return rebalance(out, caps)
+	}
+
+	/** 每行能放多少「字宽」：宽度 / 字号，留 2% 余量防抖动 */
+	function lineCapacity(widthPx: number, fontPx: number): number {
+		if (fontPx <= 0) return 8
+		return Math.max(4, (widthPx * 0.98) / fontPx)
+	}
+
+	/** 成品水印的地址行：第一行 0.62 宽，之后的行 0.80 宽 */
+	const locLines = computed<string[]>(() => {
+		const s = location.value
+		if (s.length === 0) return ['　']
+		const caps: number[] = [
+			lineCapacity(locW.value, fsLoc.value),
+			lineCapacity(locW2.value, fsLoc.value)
+		]
+		return wrapAddress(s, caps, 3)
+	})
+
+	/** 取景框水印的地址行，用取景框自己的字号和宽度 */
+	const liveLocLines = computed<string[]>(() => {
+		const s = location.value
+		if (s.length === 0) return ['　']
+		const caps: number[] = [
+			lineCapacity(liveLocW.value, liveLoc.value),
+			lineCapacity(liveLocW2.value, liveLoc.value)
+		]
+		return wrapAddress(s, caps, 3)
+	})
+
+	const shotStyle = computed<string>(() => 'width:' + boxW.value + 'px;height:' + boxH.value + 'px;')
+
+	/** 页面本身有没有真的转成横屏（取景区宽 > 高） */
+	const pageLandscape = computed<boolean>(() => stageW.value > stageH.value && stageH.value > 0)
+
+	/**
+	 * 取景框尺寸，照搬参考项目（mxsyxj）的做法：竖着拿就铺满整个取景区，
+	 * 不做固定宽高比、不留黑边，camera 用铺满裁剪的方式填充。
+	 *
+	 * 只有横着拿的时候才把框收成 4:3 的横条 —— 这是唯一需要"变"的地方，
+	 * 因为横屏构图必须有横向的框，水印才会跟着落到横框的左下角。
+	 */
+	const camBox = computed<number[]>(() => {
+		const sw = stageW.value
+		const sh = stageH.value
+		if (sw <= 0 || sh <= 0) return [0, 0]
+		if (!devLandscape.value) {
+			return [Math.round(sw), Math.round(sh)]
+		}
+		const rw = 4
+		const rh = 3
+		const k = Math.min(sw / rw, sh / rh)
+		return [Math.round(rw * k), Math.round(rh * k)]
+	})
+
+	const camBoxStyle = computed<string>(() => 'width:' + camBox.value[0] + 'px;height:' + camBox.value[1] + 'px;')
+
+	/** 自定义导航栏后页面会顶到屏幕最上面，提示条要让开状态栏 */
+	const statusBarHeight = ref(0)
+	const hintTop = computed<number>(() => statusBarHeight.value + 14)
+	/** 底部系统手势条高度，按钮要让开它 */
+	const bottomInset = ref(0)
+
+	const scaleFactor = computed<number>(() => {
+		const s = SIZE_MAP.get(sizeKey.value)
+		return s != null ? s : 1.0
+	})
+
+	/**
+	 * 水印尺寸按画面「短边」算，不按宽度。
+	 * 竖拍短边是宽、横拍短边是高，这样横竖构图出来的水印观感一致；
+	 * 如果按宽度算，横拍时宽度翻倍会把水印一起放大。
+	 */
+	const shortSide = computed<number>(() => {
+		const w = boxW.value
+		const h = boxH.value
+		if (w <= 0 || h <= 0) return 0
+		return w < h ? w : h
+	})
+
+	const liveShort = computed<number>(() => {
+		const sw = stageW.value
+		const sh = stageH.value
+		if (sw <= 0 || sh <= 0) return 0
+		// 竖握铺满取景区，短边就是容器短边；横握是 4:3 横条，短边是高
+		if (!devLandscape.value) {
+			return Math.round(sw < sh ? sw : sh)
+		}
+		const k = Math.min(sw / 4, sh / 3)
+		const w = 4 * k
+		const h = 3 * k
+		return Math.round(w < h ? w : h)
+	})
+
+	// ---- 成品水印尺寸 ----
+	// 比例全部相对「时间字高 T」标定，T = 短边 × 0.078，数值取自小米相机原版水印实测后上调一档
+	const fsTime = computed<number>(() => Math.max(12, Math.round(shortSide.value * 0.078 * scaleFactor.value)))
+	const fsDate = computed<number>(() => Math.max(7, Math.round(fsTime.value * 0.386)))
+	const fsWeek = computed<number>(() => Math.max(7, Math.round(fsTime.value * 0.458)))
+	const fsLoc = computed<number>(() => Math.max(8, Math.round(fsTime.value * 0.458)))
+	const padLeft = computed<number>(() => Math.round(shortSide.value * 0.0704))
+	const padBottom = computed<number>(() => Math.round(shortSide.value * 0.075))
+	const gapLine = computed<number>(() => Math.max(2, Math.round(fsTime.value * 0.506)))
+	const gapWeek = computed<number>(() => Math.max(1, Math.round(fsTime.value * 0.18)))
+	const gapLoc = computed<number>(() => Math.max(2, Math.round(fsTime.value * 0.60)))
+	const locGap = computed<number>(() => Math.max(1, Math.round(fsTime.value * 0.15)))
+	const locW = computed<number>(() => Math.max(80, Math.round(shortSide.value * 0.62)))
+	// 第二行及之后更宽：第一行在区/街道断开，第二行能放下「XX酒店（XX店）」这种全称
+	const locW2 = computed<number>(() => Math.max(100, Math.round(shortSide.value * 0.80)))
+	const barW = computed<number>(() => Math.max(1, Math.round(fsTime.value * 0.072)))
+	const barH = computed<number>(() => Math.round(fsTime.value * 1.084))
+
+	// ---- 取景框水印（按取景区短边算） ----
+	const liveTime = computed<number>(() => Math.max(14, Math.round(liveShort.value * 0.078 * scaleFactor.value)))
+	const liveDate = computed<number>(() => Math.max(9, Math.round(liveTime.value * 0.386)))
+	const liveWeek = computed<number>(() => Math.max(9, Math.round(liveTime.value * 0.458)))
+	const liveLoc = computed<number>(() => Math.max(9, Math.round(liveTime.value * 0.458)))
+	const livePad = computed<number>(() => Math.max(8, Math.round(liveShort.value * 0.0704)))
+	const livePadB = computed<number>(() => Math.max(8, Math.round(liveShort.value * 0.075)))
+	const liveGapLine = computed<number>(() => Math.max(2, Math.round(liveTime.value * 0.506)))
+	const liveGapWeek = computed<number>(() => Math.max(1, Math.round(liveTime.value * 0.18)))
+	const liveGapLoc = computed<number>(() => Math.max(2, Math.round(liveTime.value * 0.60)))
+	const liveLocGap = computed<number>(() => Math.max(1, Math.round(liveTime.value * 0.15)))
+	const liveLocW = computed<number>(() => Math.max(90, Math.round(liveShort.value * 0.62)))
+	const liveLocW2 = computed<number>(() => Math.max(110, Math.round(liveShort.value * 0.80)))
+	const liveBarW = computed<number>(() => Math.max(1, Math.round(liveTime.value * 0.072)))
+	const liveBarH = computed<number>(() => Math.round(liveTime.value * 1.084))
+
+	const wmBoxStyle = computed<string>(() => 'left:' + padLeft.value + 'px;bottom:' + padBottom.value + 'px;')
+	const liveBoxStyle = computed<string>(() => 'left:' + livePad.value + 'px;bottom:' + livePadB.value + 'px;')
+	const barStyle = computed<string>(() =>
+		'width:' + barW.value + 'px;height:' + barH.value + 'px;margin-left:' + gapLine.value + 'px;margin-right:' + gapLine.value + 'px;'
+	)
+	const liveBarStyle = computed<string>(() =>
+		'width:' + liveBarW.value + 'px;height:' + liveBarH.value + 'px;margin-left:' + liveGapLine.value + 'px;margin-right:' + liveGapLine.value + 'px;'
+	)
+
+	let resizeCb: any = null
+	let accCb: any = null
+
+	onReady(() => {
+		const win = uni.getWindowInfo()
+		statusBarHeight.value = win.statusBarHeight
+		bottomInset.value = win.safeAreaInsets.bottom
+
+		// 记住用户有没有勾过「不再提醒」
+		tipDismissed.value = uni.getStorageSync('camTipDismissed') === '1'
+
+		doLocate()
+		measureStage()
+		startTiltWatch()
+
+		// 横竖屏切换后重测，否则字号和成品尺寸还停在旧值
+		resizeCb = (res: any) => {
+			setTimeout(() => {
+				measureStage()
+				if (photo.value.length > 0) layoutShot()
+			}, 200)
+		}
+		uni.onWindowResize(resizeCb)
+	})
+
+	// 横竖握持切换会改变取景框比例，重新量一次尺寸
+	watch(devLandscape, () => {
+		setTimeout(() => measureStage(), 120)
+	})
+
+	onUnload(() => {
+		if (resizeCb != null) {
+			uni.offWindowResize(resizeCb)
+			resizeCb = null
+		}
+		stopTiltWatch()
+	})
+
+	/** 用加速度计判断横竖握持：横向时 X 轴的重力分量占优，纵向时 Y 轴占优 */
+	function startTiltWatch(): void {
+		accCb = (r: any) => {
+			const ax = Math.abs(r.x)
+			const ay = Math.abs(r.y)
+			// 1.3 倍迟滞，避免手抖时来回跳
+			if (!devLandscape.value && ax > ay * 1.3) devLandscape.value = true
+			else if (devLandscape.value && ay > ax * 1.3) devLandscape.value = false
+		}
+		uni.onAccelerometerChange(accCb)
+		uni.startAccelerometer({
+			interval: 'normal',
+			fail: () => {
+				// 拿不到加速度计就退回设备信息里的方向字段，不影响拍照
+				try {
+					const info = uni.getDeviceInfo()
+					devLandscape.value = info.deviceOrientation === 'landscape'
+				} catch (e) {
+					// 忽略
+				}
+			}
+		})
+	}
+
+	function stopTiltWatch(): void {
+		if (accCb != null) {
+			uni.offAccelerometerChange(accCb)
+			accCb = null
+		}
+		uni.stopAccelerometer({})
+	}
+
+	// 选点页回来时把地址取走
+	onShow(() => {
+		const picked = takeMapPick()
+		if (picked.length > 0) location.value = picked
+	})
+
+	function measureStage(): void {
+		uni.createSelectorQuery()
+			.select('.stage')
+			.boundingClientRect((rect) => {
+				if (rect == null) return
+				const info = rect as NodeInfo
+				stageW.value = info.width
+				stageH.value = info.height
+			})
+			.exec()
+	}
+
+	function togglePanel(): void {
+		showPanel.value = !showPanel.value
+		// 面板收起/展开后取景区尺寸变了，重测一次
+		setTimeout(() => measureStage(), 120)
+	}
+
+	/** 系统相机 ↔ 软件取景 切换 */
+	function toggleCamMode(): void {
+		camMode.value = camMode.value === 'system' ? 'inapp' : 'system'
+		setTimeout(() => measureStage(), 150)
+	}
+
+	function onCamError(e: any): void {
+		uni.showToast({ title: '相机不可用：' + e.detail.errMsg, icon: 'none', duration: 3000 })
+	}
+
+	function switchCam(): void {
+		facing.value = facing.value === 'back' ? 'front' : 'back'
+	}
+
+	function onDateChange(e: any): void {
+		const p = (e.detail.value as string).split('-')
+		if (p.length !== 3) return
+		const d = new Date(now.value)
+		d.setFullYear(parseInt(p[0]), parseInt(p[1]) - 1, parseInt(p[2]))
+		now.value = d
+	}
+
+	function onTimeChange(e: any): void {
+		const p = (e.detail.value as string).split(':')
+		if (p.length !== 2) return
+		const d = new Date(now.value)
+		d.setHours(parseInt(p[0]), parseInt(p[1]), 0, 0)
+		now.value = d
+	}
+
+	function resetNow(): void {
+		now.value = new Date()
+	}
+
+	/** 地点：两种取法放在一个入口里，点「定位」先问用哪种 */
+	function pickLocation(): void {
+		if (locating.value) return
+		uni.showActionSheet({
+			itemList: ['自动定位', '地图选点'],
+			success: (r) => {
+				if (r.tapIndex === 0) {
+					doLocate()
+				} else {
+					doMapPick()
+				}
+			}
+		})
+	}
+
+	function doMapPick(): void {
+		uni.navigateTo({ url: '/pages/map-pick/map-pick' })
+	}
+
+	function doLocate(): void {
+		if (locating.value) return
+		locating.value = true
+		locate().then((r) => {
+			locating.value = false
+			if (r.ok) {
+				location.value = r.address
+			} else {
+				uni.showToast({ title: r.msg.length > 0 ? r.msg : '定位失败', icon: 'none' })
+			}
+		})
+	}
+
+	/** 快门：默认交给系统相机，辅助模式才用软件取景 */
+	function shoot(): void {
+		if (busy.value) return
+		if (camMode.value === 'system') {
+			// 第一次调系统相机前说明一下，勾过「不再提醒」就直接开
+			if (tipDismissed.value) {
+				pickBySystemCamera()
+			} else {
+				noTip.value = false
+				showCamTip.value = true
+			}
+			return
+		}
+		shootInApp()
+	}
+
+	function confirmCamTip(): void {
+		if (noTip.value) {
+			uni.setStorageSync('camTipDismissed', '1')
+			tipDismissed.value = true
+		}
+		showCamTip.value = false
+		pickBySystemCamera()
+	}
+
+	function cancelCamTip(): void {
+		showCamTip.value = false
+	}
+
+	/**
+	 * 系统相机拍照。
+	 * 成像、方向、对焦、曝光全部由系统负责，我们只要那张图，
+	 * 所以这里不做任何方向校正 —— 系统出的图一定是正的。
+	 */
+	function pickBySystemCamera(): void {
+		busy.value = true
+		uni.chooseImage({
+			count: 1,
+			sizeType: ['original'],
+			sourceType: ['camera'],
+			success: (res) => {
+				const path = res.tempFilePaths[0]
+				if (path == null || path.length === 0) {
+					busy.value = false
+					return
+				}
+				rawPath.value = path
+				adoptPhoto(path, false)
+			},
+			fail: (e) => {
+				busy.value = false
+				const msg = e.errMsg ?? ''
+				if (msg.indexOf('cancel') < 0) {
+					uni.showToast({ title: '打开相机失败', icon: 'none' })
+				}
+			}
+		})
+	}
+
+	/** 软件取景快门：camera 组件直接拍，拿原图路径 */
+	function shootInApp(): void {
+		busy.value = true
+
+		const ctx = uni.createCameraContext()
+		if (ctx == null) {
+			busy.value = false
+			uni.showToast({ title: '相机未就绪', icon: 'none' })
+			return
+		}
+
+		// 记下这一刻取景框的方向，照片回来要和它对齐
+		shotLandscape.value = devLandscape.value
+
+		ctx.takePhoto({
+			quality: 'original',
+			selfieMirror: false,
+			success: (res) => {
+				const path = res.tempImagePath
+				if (path == null || path.length === 0) {
+					busy.value = false
+					uni.showToast({ title: '拍照失败', icon: 'none' })
+					return
+				}
+				rawPath.value = path
+				adoptPhoto(path, true)
+			},
+			fail: (e) => {
+				busy.value = false
+				uni.showToast({ title: '拍照失败：' + e.errMsg, icon: 'none' })
+			}
+		})
+	}
+
+	/**
+	 * 照片方向对齐取景框。
+	 *
+	 * 相机的 takePhoto 输出的像素方向跟 Activity 方向走，不跟你怎么拿手机走：
+	 * 横握拍出来的可能是一张竖图（内容是躺着的）。所以拍完先比对一下 ——
+	 * 取景框是横的、照片却是竖的，说明照片躺着，顺时针转 90° 扶正。
+	 *
+	 * uni.compressImage 的 rotate 是逆时针，所以顺时针 90° 要写成 270。
+	 */
+	/**
+	 * 读图进成品。
+	 *
+	 * checkOrient 只在软件取景时为 true —— 那条路 takePhoto 输出的像素方向跟
+	 * Activity 方向走，横握可能拿到一张躺着的竖图，需要比对宽高比来扶正。
+	 * 系统相机的图不用管（传 false），系统给的永远是正方向的。
+	 */
+	function adoptPhoto(path: string, checkOrient: boolean): void {
+		uni.getImageInfo({
+			src: path,
+			success: (info) => {
+				const w = info.width
+				const h = info.height
+				if (checkOrient) {
+					const photoIsLandscape = w > h
+					if (shotLandscape.value !== photoIsLandscape) {
+						rotateStep.value = 270
+						turnTo(path, 270)
+						return
+					}
+				}
+				applyPhoto(path, w, h)
+			},
+			fail: () => {
+				busy.value = false
+				uni.showToast({ title: '照片读取失败', icon: 'none' })
+			}
+		})
+	}
+
+	/** 转一次文件，拿到新路径后进成品 */
+	function turnTo(path: string, deg: number): void {
+		uni.showLoading({ title: '校正方向' })
+		uni.compressImage({
+			src: path,
+			rotate: deg,
+			quality: 95,
+			success: (r) => {
+				uni.hideLoading()
+				uni.getImageInfo({
+					src: r.tempFilePath,
+					success: (i2) => applyPhoto(r.tempFilePath, i2.width, i2.height),
+					fail: () => {
+						busy.value = false
+						uni.showToast({ title: '照片读取失败', icon: 'none' })
+					}
+				})
+			},
+			fail: () => {
+				uni.hideLoading()
+				uni.getImageInfo({
+					src: path,
+					success: (i2) => applyPhoto(path, i2.width, i2.height),
+					fail: () => {
+						busy.value = false
+						uni.showToast({ title: '照片读取失败', icon: 'none' })
+					}
+				})
+			}
+		})
+	}
+
+	function applyPhoto(path: string, w: number, h: number): void {
+		photo.value = path
+		imgW.value = w
+		imgH.value = h
+		busy.value = false
+		setTimeout(() => layoutShot(), 60)
+	}
+
+	/** 手动纠正：每次顺时针再转 90°（rotate 是逆时针，所以角度加 270），始终从原始照片出发 */
+	const rotateStep = ref(0)
+	function rotatePhoto(): void {
+		if (rawPath.value.length === 0 || busy.value) return
+		rotateStep.value = (rotateStep.value + 270) % 360
+		const deg = rotateStep.value
+		busy.value = true
+		uni.compressImage({
+			src: rawPath.value,
+			rotate: deg,
+			quality: 95,
+			success: (r) => {
+				uni.getImageInfo({
+					src: r.tempFilePath,
+					success: (i2) => applyPhoto(r.tempFilePath, i2.width, i2.height),
+					fail: () => {
+						busy.value = false
+						uni.showToast({ title: '旋转失败', icon: 'none' })
+					}
+				})
+			},
+			fail: () => {
+				busy.value = false
+				uni.showToast({ title: '旋转失败', icon: 'none' })
+			}
+		})
+	}
+
+	/** 按照片比例算显示尺寸，成品块和照片同尺寸，截图才不带黑边 */
+	function layoutShot(): void {
+		uni.createSelectorQuery()
+			.select('.stage')
+			.boundingClientRect((rect) => {
+				if (rect == null) return
+				const info = rect as NodeInfo
+				const availW = info.width - 20
+				const availH = info.height - 20
+				if (availW <= 0 || availH <= 0) return
+				const k = Math.min(availW / imgW.value, availH / imgH.value)
+				boxW.value = Math.round(imgW.value * k)
+				boxH.value = Math.round(imgH.value * k)
+			})
+			.exec()
+	}
+
+	function retake(): void {
+		photo.value = ''
+		rawPath.value = ''
+		rotateStep.value = 0
+		boxW.value = 0
+		boxH.value = 0
+	}
+
+	/** 截成品块，一步拿到文件路径 */
+	function save(): void {
+		if (saving.value || photo.value.length === 0) return
+		const el = uni.getElementById('shot')
+		if (el == null) {
+			uni.showToast({ title: '还没准备好', icon: 'none' })
+			return
+		}
+
+		saving.value = true
+		uni.showLoading({ title: '生成中' })
+
+		el.takeSnapshot({
+			success: (res) => {
+				uni.saveImageToPhotosAlbum({
+					filePath: res.tempFilePath,
+					success: () => {
+						uni.hideLoading()
+						saving.value = false
+						uni.showToast({ title: '已保存到相册', icon: 'success' })
+					},
+					fail: (e) => {
+						uni.hideLoading()
+						saving.value = false
+						uni.showModal({ title: '保存失败', content: e.errMsg, showCancel: false })
+					}
+				})
+			},
+			fail: (e) => {
+				uni.hideLoading()
+				saving.value = false
+				uni.showModal({ title: '截图失败', content: e.errMsg, showCancel: false })
+			}
+		})
+	}
+</script>
+
+<style>
+	.app {
+		flex: 1;
+		background-color: #08080a;
+	}
+
+	.stage {
+		flex: 1;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+		padding: 10px;
+		position: relative;
+	}
+
+	/* 默认态：没有预览，只有一个极淡的相机轮廓 */
+	.stage-empty {
+		flex: 1;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ghost-cam {
+		width: 58px;
+		height: 44px;
+		border-width: 2px;
+		border-style: solid;
+		border-color: #22222a;
+		border-radius: 8px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ghost-lens {
+		width: 18px;
+		height: 18px;
+		border-width: 2px;
+		border-style: solid;
+		border-color: #22222a;
+		border-radius: 10px;
+	}
+
+	.ghost-t {
+		font-size: 12px;
+		color: #45454e;
+		margin-top: 14px;
+	}
+
+	/* 取景框容器：宽高比随握持方向变，camera 和水印都以它为定位基准 */
+	.cam-box {
+		position: relative;
+		overflow: hidden;
+	}
+
+	/* 取景框铺满容器 */
+	.cam {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+	}
+
+	/* 取景框上的水印 */
+	.wm-live {
+		position: absolute;
+	}
+
+	/* 右上角的取景方式切换：一个相机轮廓，实心=软件取景 */
+	.mode-btn {
+		position: absolute;
+		right: 12px;
+		padding: 8px;
+		border-radius: 16px;
+		background-color: rgba(255, 255, 255, 0.08);
+	}
+
+	.cam-icon {
+		width: 17px;
+		height: 13px;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: #85858f;
+		border-radius: 3px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.cam-icon.on {
+		border-color: #00d4ff;
+	}
+
+	.cam-lens {
+		width: 5px;
+		height: 5px;
+		border-radius: 3px;
+		background-color: transparent;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: #85858f;
+	}
+
+	.cam-lens.on {
+		background-color: #00d4ff;
+		border-color: #00d4ff;
+	}
+
+	/* 截图目标：背景必须给实色，否则截图出来是透明底 */
+	.shot {
+		position: relative;
+		background-color: #000000;
+	}
+
+	.shot-img {
+		width: 100%;
+		height: 100%;
+	}
+
+	.wm {
+		position: absolute;
+	}
+
+	.wm-head {
+		flex-direction: row;
+		/* 居中而不是顶对齐：日期块比时间高，顶对齐会把时间顶到上面去 */
+		align-items: center;
+	}
+
+	/* 行高不能压到 1：字形的高度会超出 em 框，line-height:1 会把字的顶端裁掉一条。
+	   这里用 1.2，多出来的空间在下面的 margin 里扣掉，视觉间距还是原版比例 */
+	.wm-time {
+		color: #ffffff;
+		font-weight: bold;
+		line-height: 1.2;
+		/* 大模糊 + 低透明度：柔和的投影，不会在笔画边上糊出一圈重影 */
+		text-shadow: 0px 2px 6px rgba(0, 0, 0, 0.55);
+	}
+
+	.wm-bar {
+		background-color: #ffffff;
+	}
+
+	.wm-side {
+		flex-direction: column;
+	}
+
+	.wm-date {
+		color: #ffffff;
+		line-height: 1.2;
+		text-shadow: 0px 2px 6px rgba(0, 0, 0, 0.55);
+	}
+
+	.wm-week {
+		color: #ffffff;
+		line-height: 1.2;
+		text-shadow: 0px 2px 6px rgba(0, 0, 0, 0.55);
+	}
+
+	.wm-loc-box {
+		flex-direction: column;
+	}
+
+	.wm-loc {
+		color: #ffffff;
+		line-height: 1.2;
+		text-shadow: 0px 2px 6px rgba(0, 0, 0, 0.55);
+	}
+
+	/* 控制面板 */
+	.panel {
+		background-color: #121216;
+		border-radius: 18px 18px 0 0;
+		padding: 0 18px 4px 18px;
+	}
+
+	/* 抽屉把手，点一下收起/展开设置 */
+	.handle {
+		height: 24px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.handle-bar {
+		width: 36px;
+		height: 4px;
+		border-radius: 2px;
+		background-color: #3a3a44;
+	}
+
+	.row {
+		flex-direction: row;
+		align-items: center;
+		min-height: 44px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: #1d1d24;
+	}
+
+	.row.last {
+		border-bottom-width: 0;
+	}
+
+	.k {
+		font-size: 12px;
+		color: #61616b;
+		width: 44px;
+	}
+
+	.v {
+		font-size: 14px;
+		color: #e6e6ea;
+		margin-right: 14px;
+	}
+
+	.v.loc {
+		flex: 1;
+	}
+
+	.act {
+		font-size: 12px;
+		color: #00d4ff;
+		margin-left: auto;
+	}
+
+	.seg {
+		flex: 1;
+		flex-direction: row;
+		background-color: #1b1b21;
+		border-radius: 8px;
+		padding: 3px;
+	}
+
+	.seg-i {
+		flex: 1;
+		height: 26px;
+		line-height: 26px;
+		text-align: center;
+		font-size: 12px;
+		color: #75757f;
+		border-radius: 6px;
+	}
+
+	.seg-i.on {
+		background-color: #2e2e38;
+		color: #ffffff;
+	}
+
+	/* 操作 */
+	.actions {
+		flex-direction: row;
+		padding: 10px 18px 0 18px;
+	}
+
+	.btn {
+		flex: 1;
+		height: 46px;
+		border-radius: 23px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.btn.small {
+		flex: 0;
+		width: 72px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2a2a32;
+		margin-right: 12px;
+	}
+
+	.btn.ghost {
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2a2a32;
+		margin-right: 10px;
+	}
+
+	.btn.primary {
+		background-color: #ffffff;
+	}
+
+	.btn-hover {
+		opacity: 0.85;
+	}
+
+	.btn-t {
+		font-size: 15px;
+		color: #c8c8d0;
+	}
+
+	.btn-t.dark {
+		color: #0a0a0c;
+		font-weight: bold;
+	}
+
+	/* 软件相机标识 */
+	.inapp-tag {
+		position: absolute;
+		left: 12px;
+		padding: 6px 12px;
+		background-color: rgba(0, 0, 0, 0.45);
+		border-radius: 14px;
+	}
+
+	.inapp-t {
+		font-size: 12px;
+		color: #ffffff;
+	}
+
+	/* 系统相机提示弹窗 */
+	.mask {
+		position: fixed;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: rgba(0, 0, 0, 0.62);
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dialog {
+		width: 280px;
+		background-color: #1a1a20;
+		border-radius: 16px;
+		padding: 24px 20px 16px 20px;
+		align-items: center;
+	}
+
+	.dlg-t {
+		font-size: 15px;
+		color: #e6e6ea;
+	}
+
+	.dlg-ck {
+		flex-direction: row;
+		align-items: center;
+		margin-top: 18px;
+		width: 100%;
+	}
+
+	.ck {
+		width: 16px;
+		height: 16px;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: #45454e;
+		border-radius: 8px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ck.on {
+		border-color: #00d4ff;
+	}
+
+	.ck-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 4px;
+		background-color: #00d4ff;
+	}
+
+	.ck-t {
+		font-size: 12px;
+		color: #85858f;
+		margin-left: 8px;
+	}
+
+	.dlg-btns {
+		flex-direction: row;
+		margin-top: 22px;
+		width: 100%;
+	}
+
+	.dlg-btn {
+		flex: 1;
+		height: 42px;
+		border-radius: 21px;
+		align-items: center;
+		justify-content: center;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2a2a32;
+	}
+
+	.dlg-btn.primary {
+		background-color: #ffffff;
+		border-color: #ffffff;
+		margin-left: 10px;
+	}
+
+	.dlg-btn-hover {
+		opacity: 0.8;
+	}
+
+	.dlg-btn-t {
+		font-size: 14px;
+		color: #c8c8d0;
+	}
+
+	.dlg-btn-t.dark {
+		color: #0a0a0c;
+		font-weight: bold;
+	}
+</style>

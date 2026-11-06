@@ -1,0 +1,8 @@
+{
+  "id": "wm-amap-location",
+  "displayName": "wm-amap-location",
+  "version": "1.0.0",
+  "description": "高德定位SDK单次定位（wm 自研，全高德链路：定位SDK出gcj02坐标，地址解析继续走高德Web接口）",
+  "keywords": [],
+  "uni_modules": {}
+}

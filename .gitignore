@@ -1,0 +1,9 @@
+# HBuilderX 编译产物
+unpackage/
+
+# HBuilderX 本地配置
+.hbuilderx/
+
+# 系统文件
+Thumbs.db
+Desktop.ini

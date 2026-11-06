@@ -1,0 +1,121 @@
+/**
+ * 高德定位 SDK 单次定位（wm 自研 UTS 插件）。
+ *
+ * 链路定位：本插件只出 gcj02 坐标，地址解析仍在 utils/geo.ts 走高德 Web 接口。
+ *
+ * 关键写法依据（均来自官方文档/实测，勿凭印象改）：
+ *   - Java 接口监听器必须 class extends + override（uts-for-android 文档）
+ *   - 嵌套枚举 import 外层类后用 外层类.内部类 访问（DCloud 问答 198885 官方确认）
+ *   - 定位回调在 SDK 子线程，页面回调必须切主线程（getDispatcher("main")）
+ *   - 高德 9.x+ 必须先调 updatePrivacyShow/updatePrivacyAgree，否则报错误码 12
+ *   - 构造器 throws Exception，必须 try-catch
+ */
+import AMapLocationClient from 'com.amap.api.location.AMapLocationClient'
+import AMapLocationClientOption from 'com.amap.api.location.AMapLocationClientOption'
+import AMapLocation from 'com.amap.api.location.AMapLocation'
+import AMapLocationListener from 'com.amap.api.location.AMapLocationListener'
+
+export type LocationResult = {
+	ok: boolean
+	lat: number
+	lon: number
+	msg: string
+}
+
+export type LocationCallback = (res: LocationResult) => void
+
+class OnceLocationListener extends AMapLocationListener {
+	private clientRef: AMapLocationClient | null = null
+	private cb: LocationCallback
+
+	constructor(callback: LocationCallback) {
+		super();
+		this.cb = callback
+	}
+
+	setClientRef(client: AMapLocationClient) {
+		this.clientRef = client
+	}
+
+	override onLocationChanged(loc?: AMapLocation): void {
+		const c = this.clientRef
+		if (c != null) {
+			c.stopLocation()
+			// 官方要求：单次定位结束即销毁客户端，反复定位不销毁会累积泄漏本地定位服务
+			c.onDestroy()
+		}
+		const res = this.buildResult(loc)
+		this.deliver(res)
+	}
+
+	private buildResult(loc?: AMapLocation): LocationResult {
+		if (loc == null) {
+			const r = { ok: false, lat: 0, lon: 0, msg: '定位返回为空' } as LocationResult
+			return r
+		}
+		if (loc.getErrorCode() == 0) {
+			const r = { ok: true, lat: loc.getLatitude(), lon: loc.getLongitude(), msg: '' } as LocationResult
+			return r
+		}
+		const r = { ok: false, lat: 0, lon: 0, msg: '定位失败: ' + loc.getErrorInfo() + '(' + loc.getErrorCode().toString() + ')' } as LocationResult
+		return r
+	}
+
+	private deliver(res: LocationResult) {
+		const cb = this.cb
+		UTSAndroid.getDispatcher("main").async(function (_) {
+			cb(res)
+		}, null)
+	}
+}
+
+function startClient(callback: LocationCallback) {
+	try {
+		const client = new AMapLocationClient(UTSAndroid.getAppContext()!)
+		const option = new AMapLocationClientOption()
+		option.setLocationMode(AMapLocationClientOption.AMapLocationMode.Hight_Accuracy)
+		// 单次定位取「最近3秒内精度最高的一次」，官方推荐；会自动置位 onceLocation
+		option.setOnceLocationLatest(true)
+		option.setNeedAddress(false)
+		option.setWifiScan(true)
+		// 水印打卡场景防虚拟定位伪造地址
+		option.setMockEnable(false)
+		// 默认30秒超时对单次定位太长；官方建议不低于8000
+		option.setHttpTimeOut(10000)
+		// 打卡常转场，避免返回旧位置的缓存结果
+		option.setLocationCacheEnable(false)
+		const listener = new OnceLocationListener(callback)
+		listener.setClientRef(client)
+		client.setLocationListener(listener)
+		client.setLocationOption(option)
+		client.startLocation()
+	} catch (e: Exception) {
+		const r = { ok: false, lat: 0, lon: 0, msg: '定位初始化失败: ' + e.message } as LocationResult
+		callback(r)
+	}
+}
+
+/**
+ * 单次定位，结果通过回调返回（gcj02 坐标）。
+ * 权限被拒 / 定位失败时 ok=false 且带 msg，页面侧按需提示。
+ */
+export function getLocationOnce(callback: LocationCallback): void {
+	// 隐私合规前置，顺序不能颠倒
+	AMapLocationClient.updatePrivacyShow(UTSAndroid.getAppContext()!, true, true)
+	AMapLocationClient.updatePrivacyAgree(UTSAndroid.getAppContext()!, true)
+	// Lite3DMap jar 提供 setApiKey，与 manifest meta-data 双保险
+	AMapLocationClient.setApiKey('cbe2c8e95ee33902a8f1696b37ad06c2')
+
+	// Android 6.0+ 动态权限
+	UTSAndroid.requestSystemPermission(UTSAndroid.getUniActivity()!, ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION'], function (allRight: boolean, grantedList: string[]) {
+		if (!allRight) {
+			const r = { ok: false, lat: 0, lon: 0, msg: '定位权限被拒绝' } as LocationResult
+			callback(r)
+			return
+		}
+		startClient(callback)
+	}, function (doNotAskAgain: boolean, grantedList: string[]) {
+		const r = { ok: false, lat: 0, lon: 0, msg: '定位权限被拒绝' } as LocationResult
+		callback(r)
+	})
+}
