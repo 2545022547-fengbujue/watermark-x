@@ -127,7 +127,11 @@
 				<view v-if="camMode === 'inapp'" class="btn ghost small" hover-class="btn-hover" @click="switchCam">
 					<text class="btn-t">{{ facing === 'back' ? '前置' : '后置' }}</text>
 				</view>
-				<view class="btn primary" hover-class="btn-hover" @click="shoot">
+				<!-- 闪光灯三态（仅软件取景）：auto/on/off 循环，camera 组件即时生效 -->
+				<view v-if="camMode === 'inapp'" class="btn ghost mid" hover-class="btn-hover" @click="cycleFlash">
+					<text class="btn-t sm">{{ flashLabel }}</text>
+				</view>
+				<view class="btn primary" hover-class="shutter-press" @click="shoot">
 					<text class="btn-t dark">拍照</text>
 				</view>
 			</template>
@@ -143,6 +147,8 @@
 				</view>
 			</template>
 		</view>
+		<!-- 快门闪白反馈：拍照瞬间全屏白一下再 150ms 渐隐（仅软件取景触发） -->
+		<view v-if="flashFx" class="flash-fx" :class="{ fade: flashFade }"></view>
 		<!-- 系统相机提示 -->
 		<view v-if="showCamTip" class="mask">
 			<view class="dialog">
@@ -169,10 +175,13 @@
 </template>
 
 <script setup lang="ts">
-	import { formatDate, formatTime, formatWeek, toDateValue } from '../../utils/watermark'
-	import { locate } from '../../utils/geo'
+	import { formatDate, formatTime, formatWeek, toDateValue, formatExifTime } from '../../utils/watermark'
+	import { locate, gcj2wgs } from '../../utils/geo'
 	import { takeMapPick } from '../../utils/store'
 	import { logI, logW, logE } from '../../utils/logger'
+	// #ifdef APP-ANDROID
+	import { writeExif } from '../../uni_modules/wm-amap-location'
+	// #endif
 
 	const SIZE_MAP = new Map<string, number>([
 		['small', 0.8],
@@ -190,6 +199,14 @@
 	const stageH = ref(0)
 	const now = ref(new Date())
 	const location = ref('')
+	/**
+	 * 当前地点的坐标（gcj02）。0,0 = 未定位。
+	 * EXIF 的 GPS 数据源——以前坐标用完即丢，只能写空元数据；
+	 * 现在定位成功 / 地图选点时同步记下，保存时转 wgs84 写进照片。
+	 * 与 location 文本永远一起更新，保证「水印印的地点 = EXIF 记的地点」。
+	 */
+	const selLat = ref(0)
+	const selLon = ref(0)
 	const sizeKey = ref('medium')
 
 	/**
@@ -722,10 +739,14 @@
 		uni.stopAccelerometer({})
 	}
 
-	// 选点页回来时把地址取走
+	// 选点页回来时把地址和坐标一起取走（坐标给 EXIF 用）
 	onShow(() => {
 		const picked = takeMapPick()
-		if (picked.length > 0) location.value = picked
+		if (picked.has) {
+			location.value = picked.address
+			selLat.value = picked.lat
+			selLon.value = picked.lon
+		}
 	})
 
 	function measureStage(): void {
@@ -758,6 +779,45 @@
 
 	function switchCam(): void {
 		facing.value = facing.value === 'back' ? 'front' : 'back'
+	}
+
+	/** 闪光灯三态循环：auto -> on -> off。flashMode 这个 ref 早就有且绑在 camera 上，这里只补 UI */
+	const flashLabel = computed<string>(() => {
+		if (flashMode.value === 'on') return '闪光·开'
+		if (flashMode.value === 'off') return '闪光·关'
+		return '闪光·自动'
+	})
+
+	function cycleFlash(): void {
+		if (flashMode.value === 'auto') flashMode.value = 'on'
+		else if (flashMode.value === 'on') flashMode.value = 'off'
+		else flashMode.value = 'auto'
+		logI('UI', '闪光灯切到 ' + flashMode.value)
+	}
+
+	/**
+	 * 快门反馈：闪白层 + 震动。
+	 * 只用于软件取景——系统相机的反馈（动画/音效）由系统负责，我们在它后面闪白毫无意义。
+	 * 白屏瞬间出现（闪），90ms 后开始 150ms 渐隐，280ms 后移除节点。
+	 */
+	const flashFx = ref(false)
+	const flashFade = ref(false)
+
+	function shutterFeedback(): void {
+		flashFx.value = true
+		setTimeout(() => {
+			flashFade.value = true
+		}, 90)
+		setTimeout(() => {
+			flashFx.value = false
+			flashFade.value = false
+		}, 280)
+		try {
+			uni.vibrateShort({})
+		} catch (e) {
+			// 震动失败不影响拍照，记一条就行
+			logW('UI', '震动不可用')
+		}
 	}
 
 	function onDateChange(e: any): void {
@@ -826,6 +886,10 @@
 			locating.value = false
 			if (r.ok) {
 				location.value = r.address
+				// 坐标与文本同步记下，保存时写 EXIF（gcj02，写前转 wgs84）
+				selLat.value = r.lat
+				selLon.value = r.lon
+				logI('UI', '定位成功 lat=' + r.lat.toString() + ' lon=' + r.lon.toString())
 			} else {
 				logE('UI', '定位按钮返回失败: ' + r.msg)
 				uni.showToast({ title: r.msg.length > 0 ? r.msg : '定位失败', icon: 'none' })
@@ -900,9 +964,10 @@
 		})
 	}
 
-	/** 软件取景快门：camera 组件直接拍，拿原图路径 */
+	/** 软件取景快门：camera 组件直接拍，拿原图路径。拍前先给反馈（闪白+震动） */
 	function shootInApp(): void {
 		busy.value = true
+		shutterFeedback()
 
 		const ctx = uni.createCameraContext()
 		if (ctx == null) {
@@ -1074,7 +1139,83 @@
 		boxH.value = 0
 	}
 
-	/** 截成品块，一步拿到文件路径 */
+	/**
+	 * 给快照写 EXIF 后再进相册。
+	 *
+	 * 产品规则（2026-11-07 定案）：EXIF 与水印显示保持一致，点保存才写，以用户设置为准。
+	 *   - 时间：与水印同一个 now（用户改过就写用户的），格式 yyyy:MM:dd HH:mm:ss
+	 *   - GPS：selLat/selLon（gcj02）转 wgs84 后写入；没定位就不写，绝不编 0,0
+	 *   - 地点文本不写：androidx.exifinterface 无 XP 标签，且文本与坐标总是成对出现，
+	 *     GPS 字段就是地点；若未来支持自由输入地址再考虑元数据方案
+	 * 写失败只记日志，不阻断保存——照片本身永远比元数据重要。
+	 */
+	function writeExifTo(path: string, next: () => void): void {
+		const exifTime = formatExifTime(now.value)
+		const hasGps = selLat.value != 0 || selLon.value != 0
+		let lat = 0
+		let lon = 0
+		if (hasGps) {
+			const w = gcj2wgs(selLat.value, selLon.value)
+			lat = w.lat
+			lon = w.lon
+		}
+		// 一致性校验：用户改过时间（与系统差 60 秒以上）留一条日志，方便排查「照片时间对不上」
+		const diffMs = now.value.getTime() - Date.now()
+		if (diffMs > 60000 || diffMs < -60000) {
+			logI('EXIF', '写入自定义时间 ' + exifTime + '（与系统差 ' + Math.round(diffMs / 1000).toString() + ' 秒）')
+		}
+		logI('EXIF', '开始写入 time=' + exifTime + (hasGps ? ' gps(wgs84)=' + lat.toString() + ',' + lon.toString() : ' 无GPS'))
+
+		// 标准基座里没有自研 UTS 插件的原生实现，调用会静默无回调（同 getLocationOnce 的坑），
+		// 先按包名识别直接跳过；正式包再加 4 秒超时兜底，任何异常都不能卡死保存流程。
+		let isStdBase = false
+		try {
+			const base = uni.getAppBaseInfo()
+			isStdBase = base.packageName === 'io.dcloud.uniappx'
+		} catch (e) {
+			isStdBase = false
+		}
+		if (isStdBase) {
+			logW('EXIF', '标准基座无自研插件，跳过 EXIF（正式包会写入）')
+			next()
+			return
+		}
+
+		let settled = false
+		const timer = setTimeout(() => {
+			if (settled) return
+			settled = true
+			logW('EXIF', 'writeExif 4 秒无回调，跳过 EXIF 继续保存')
+			next()
+		}, 4000)
+
+		const finish = (ok: boolean, msg: string): void => {
+			if (settled) return
+			settled = true
+			clearTimeout(timer)
+			if (ok) {
+				logI('EXIF', 'EXIF 已写入' + (hasGps ? '（含GPS）' : '（无GPS）'))
+			} else {
+				logE('EXIF', msg + '（照片继续保存，只是没有元数据）')
+			}
+			next()
+		}
+
+		// #ifdef APP-ANDROID
+		try {
+			writeExif(path, exifTime, lat, lon, (r) => {
+				finish(r.ok, r.msg)
+			})
+		} catch (e) {
+			finish(false, 'EXIF 调用异常: ' + e)
+		}
+		// #endif
+		// #ifndef APP-ANDROID
+		finish(false, '非 Android 平台暂不写 EXIF')
+		// #endif
+	}
+
+	/** 截成品块，写完 EXIF 再进相册 */
 	function save(): void {
 		if (saving.value || photo.value.length === 0) return
 		const el = uni.getElementById('shot')
@@ -1088,18 +1229,20 @@
 
 		el.takeSnapshot({
 			success: (res) => {
-				uni.saveImageToPhotosAlbum({
-					filePath: res.tempFilePath,
-					success: () => {
-						uni.hideLoading()
-						saving.value = false
-						uni.showToast({ title: '已保存到相册', icon: 'success' })
-					},
-					fail: (e) => {
-						uni.hideLoading()
-						saving.value = false
-						uni.showModal({ title: '保存失败', content: e.errMsg, showCancel: false })
-					}
+				writeExifTo(res.tempFilePath, () => {
+					uni.saveImageToPhotosAlbum({
+						filePath: res.tempFilePath,
+						success: () => {
+							uni.hideLoading()
+							saving.value = false
+							uni.showToast({ title: '已保存到相册', icon: 'success' })
+						},
+						fail: (e) => {
+							uni.hideLoading()
+							saving.value = false
+							uni.showModal({ title: '保存失败', content: e.errMsg, showCancel: false })
+						}
+					})
 				})
 			},
 			fail: (e) => {
@@ -1394,6 +1537,26 @@
 		margin-right: 12px;
 	}
 
+	/* 闪光灯按钮：标签是「闪光·自动」五个字，72px 装不下 */
+	.btn.mid {
+		flex: 0;
+		width: 96px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2a2a32;
+		margin-right: 12px;
+	}
+
+	.btn-t.sm {
+		font-size: 13px;
+	}
+
+	/* 快门按下：缩一下 + 变淡，松手复原（按下即出现，天然就是动画感） */
+	.shutter-press {
+		opacity: 0.85;
+		transform: scale(0.94);
+	}
+
 	.btn.ghost {
 		border-width: 1px;
 		border-style: solid;
@@ -1426,6 +1589,24 @@
 		padding: 6px 12px;
 		background-color: rgba(0, 0, 0, 0.45);
 		border-radius: 14px;
+	}
+
+	/* 快门闪白层：白一下再渐隐。transition 写在基础态，class 切换时才会动起来 */
+	.flash-fx {
+		position: fixed;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: #ffffff;
+		opacity: 0.9;
+		transition-property: opacity;
+		transition-duration: 150ms;
+		transition-timing-function: ease-out;
+	}
+
+	.flash-fx.fade {
+		opacity: 0;
 	}
 
 	.inapp-t {

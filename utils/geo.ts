@@ -29,6 +29,9 @@ const PAGE_SIZE = 25
 export type LocateResult = {
 	ok: boolean
 	address: string
+	/** 定位坐标（gcj02）。定位成功时一定有值；失败为 0,0 */
+	lat: number
+	lon: number
 	msg: string
 }
 
@@ -338,6 +341,31 @@ function wgs2gcj(lat: number, lon: number): GcjResult {
 	return r
 }
 
+/**
+ * gcj02 -> wgs84（反向迭代近似法）。
+ *
+ * 用途：写照片 EXIF 的 GPS。EXIF 的国际标准是 WGS84，我们内部坐标全是 gcj02（高德），
+ * 不转回去的话照片在 Google Earth / 境外地图软件里会偏 300~600 米。
+ *
+ * 原理：gcj = wgs + delta(wgs)，delta 对坐标不敏感，用 gcj 坐标迭代求 delta 收敛，
+ * 3 次迭代误差已小于 1 米（水印/相册场景足够）。境外坐标原样返回。
+ */
+export function gcj2wgs(lat: number, lon: number): GcjResult {
+	if (outOfChina(lat, lon)) {
+		const r0 = { ok: true, lat: lat, lon: lon, msg: '' } as GcjResult
+		return r0
+	}
+	let wLat = lat
+	let wLon = lon
+	for (let i = 0; i < 3; i++) {
+		const g = wgs2gcj(wLat, wLon)
+		wLat -= g.lat - lat
+		wLon -= g.lon - lon
+	}
+	const r = { ok: true, lat: wLat, lon: wLon, msg: '' } as GcjResult
+	return r
+}
+
 /** 平台定位兜底：直接要 gcj02，交给平台/provider 自己处理 */
 function locateBySystem(onResult: (r: GcjResult) => void): void {
 	uni.getLocation({
@@ -465,15 +493,20 @@ export function locate(): Promise<LocateResult> {
 	return new Promise<LocateResult>((resolve) => {
 		getGcjCoords('主页面', (res: GcjResult) => {
 			if (!res.ok) {
-				resolve({ ok: false, address: '', msg: res.msg })
+				const f = { ok: false, address: '', lat: 0, lon: 0, msg: res.msg } as LocateResult
+				resolve(f)
 				return
 			}
+			// 坐标先记下来：地址解析即使失败，坐标也留给 EXIF 用（有坐标没文本时只写 GPS）
 			byAmap(res.lon, res.lat)
 				.then((addr) => {
-					resolve({ ok: true, address: cleanAddress(addr), msg: '' })
+					const r = { ok: true, address: cleanAddress(addr), lat: res.lat, lon: res.lon, msg: '' } as LocateResult
+					resolve(r)
 				})
 				.catch((e: Error) => {
-					resolve({ ok: false, address: '', msg: e.message })
+					// 逆地理失败不浪费坐标：ok=false 但带坐标，页面可自行取舍
+					const r = { ok: false, address: '', lat: res.lat, lon: res.lon, msg: e.message } as LocateResult
+					resolve(r)
 				})
 		})
 	})

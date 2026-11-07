@@ -14,6 +14,7 @@ import AMapLocationClient from 'com.amap.api.location.AMapLocationClient'
 import AMapLocationClientOption from 'com.amap.api.location.AMapLocationClientOption'
 import AMapLocation from 'com.amap.api.location.AMapLocation'
 import AMapLocationListener from 'com.amap.api.location.AMapLocationListener'
+import ExifInterface from 'androidx.exifinterface.media.ExifInterface'
 
 export type LocationResult = {
 	ok: boolean
@@ -123,4 +124,100 @@ export function getLocationOnce(callback: LocationCallback): void {
 		const r = { ok: false, lat: 0, lon: 0, msg: '定位权限被拒绝', acc: 0 } as LocationResult
 		callback(r)
 	})
+}
+
+// ---------------- EXIF 写入（2026-11-08 新增，产品规则见逆向文档 9.1） ----------------
+
+export type ExifResult = {
+	ok: boolean
+	msg: string
+}
+
+export type ExifCallback = (res: ExifResult) => void
+
+/**
+ * number -> 整数字符串，砍掉 Kotlin Double toString 可能带的 ".0"。
+ * EXIF 有理数必须是「整数/整数」，"31.0/1" 严格解析会挂。
+ */
+function intStr(v: number): string {
+	let s = v.toString()
+	const dot = s.indexOf('.')
+	if (dot >= 0) s = s.substring(0, dot)
+	return s
+}
+
+/** 四舍五入到 1e-4（自己实现，不赌 UTS 的 Math.round 返回类型） */
+function roundX10000(v: number): number {
+	const scaled = v * 10000
+	const f = Math.floor(scaled)
+	if (scaled - f >= 0.5) {
+		return f + 1
+	}
+	return f
+}
+
+/**
+ * 十进制度 -> EXIF 度分秒有理数串 "deg/1,min/1,sec/10000"。
+ * 秒只保留万分之一（约 11 毫米地面距离），进位越级时向上带走 min/deg。
+ */
+function toDms(v: number): string {
+	const av = v < 0 ? -v : v
+	let deg = Math.floor(av)
+	const minF = (av - deg) * 60
+	let min = Math.floor(minF)
+	let sec = roundX10000((minF - min) * 60)
+	if (sec >= 600000) {
+		sec = 0
+		min = min + 1
+	}
+	if (min >= 60) {
+		min = 0
+		deg = deg + 1
+	}
+	return intStr(deg) + '/1,' + intStr(min) + '/1,' + intStr(sec) + '/10000'
+}
+
+/**
+ * 往 JPEG 里写 EXIF（原地保存）。
+ *
+ * 产品规则（用户定案，2026-11-07）：
+ *   - 照片「说」的时间必须和水印印的一致：写水印同一个时间值（用户改过就写用户的），
+ *     格式 yyyy:MM:dd HH:mm:ss，由页面侧用 formatExifTime 生成后传入；
+ *   - GPS 只在真有坐标时写，坐标一律 WGS84（EXIF 国际标准），gcj02 由页面侧先转好再传进来；
+ *   - 没有坐标绝不编造（不写 0,0）。
+ *   - 地点文本不写：androidx.exifinterface 没有 XP 标签（那是 android.media 平台版的），
+ *     UserComment 需要 charset 前缀而 androidx 不帮加，中文会不合规；本应用地点文本
+ *     与坐标成对出现，GPS 字段即地点，无需另写文本。
+ *
+ * 为什么放本插件：安卓平台 android.media.ExifInterface 在旧系统上写 DateTimeOriginal 不可靠，
+ * androidx.exifinterface 的 saveAttributes 对缩略图/ICC 的保真也更好；运行时类由 uniappx
+ * 框架的 maven 依赖提供（1.3.6），编译期由 pack.py 临时注入插件 libs（见 pack.py step2）。
+ *
+ * 文件较大时 saveAttributes 需要整文件重写，5MB 约 0.3~1 秒；调用方在保存流程里自行展示 loading。
+ */
+export function writeExif(filePath: string, timeOriginal: string, lat: number, lon: number, callback: ExifCallback): void {
+	const deliver = (res: ExifResult) => {
+		UTSAndroid.getDispatcher("main").async(function (_) {
+			callback(res)
+		}, null)
+	}
+	try {
+		const exif = new ExifInterface(filePath)
+		// 时间：DateTimeOriginal（拍摄时刻，相册/专业软件都以它为准）+ DateTime（文件时间语义）
+		exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, timeOriginal)
+		exif.setAttribute(ExifInterface.TAG_DATETIME, timeOriginal)
+		// GPS：约定 0,0 = 没有坐标（geo.ts 全链路同约定），此时不写任何 GPS 字段
+		if (lat != 0.0 || lon != 0.0) {
+			exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE, toDms(lat))
+			exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF, lat >= 0 ? 'N' : 'S')
+			exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE, toDms(lon))
+			exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF, lon >= 0 ? 'E' : 'W')
+		}
+		exif.saveAttributes()
+		const ok = { ok: true, msg: '' } as ExifResult
+		deliver(ok)
+	} catch (e: Exception) {
+		const r = { ok: false, msg: 'EXIF 写入失败: ' + e.message } as ExifResult
+		deliver(r)
+	}
 }

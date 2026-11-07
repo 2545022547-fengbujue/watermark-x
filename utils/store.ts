@@ -8,17 +8,28 @@
 export type MapPickResult = {
 	has: boolean
 	address: string
+	/** 选中 POI 的坐标（gcj02）。EXIF GPS 与水印地点用它，避免坐标用完即丢 */
+	lat: number
+	lon: number
 }
 
 export const mapPick: MapPickResult = {
 	has: false,
-	address: ''
+	address: '',
+	lat: 0,
+	lon: 0
 }
 
-export function takeMapPick(): string {
-	if (!mapPick.has) return ''
-	const a = mapPick.address
+/** 取走选点结果并清空。没选过返回 has=false，其余字段无意义 */
+export function takeMapPick(): MapPickResult {
+	if (!mapPick.has) {
+		const none = { has: false, address: '', lat: 0, lon: 0 } as MapPickResult
+		return none
+	}
+	const r = { has: true, address: mapPick.address, lat: mapPick.lat, lon: mapPick.lon } as MapPickResult
 	mapPick.has = false
 	mapPick.address = ''
-	return a
+	mapPick.lat = 0
+	mapPick.lon = 0
+	return r
 }

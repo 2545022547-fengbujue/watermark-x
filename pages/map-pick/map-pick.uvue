@@ -169,6 +169,9 @@
 		const base = p.address
 		const full = base.length === 0 ? p.name : (base.indexOf(p.name) >= 0 ? base : base + p.name)
 		mapPick.address = cleanAddress(full)
+		// 坐标一起带回：主页面写照片 EXIF 的 GPS 用（gcj02，写 EXIF 前再转 wgs84）
+		mapPick.lat = p.lat
+		mapPick.lon = p.lon
 		mapPick.has = true
 		uni.navigateBack()
 	}

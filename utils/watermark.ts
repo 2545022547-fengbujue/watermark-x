@@ -29,3 +29,13 @@ export function formatWeek(d: Date): string {
 export function toDateValue(d: Date): string {
 	return d.getFullYear().toString() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate())
 }
+
+/**
+ * EXIF 的 DateTimeOriginal 格式：yyyy:MM:dd HH:mm:ss（分隔符是冒号，EXIF 规范原文如此，
+ * 不是笔误；用横杠反而是不合规的，部分软件读不出来）。
+ * 数据源与水印的 formatDate/formatTime 同一个 Date 对象——用户改了时间，水印和 EXIF 一起变。
+ */
+export function formatExifTime(d: Date): string {
+	return d.getFullYear().toString() + ':' + p2(d.getMonth() + 1) + ':' + p2(d.getDate()) +
+		' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds())
+}
