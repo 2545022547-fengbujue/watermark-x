@@ -304,16 +304,21 @@ function baselineOf(paint: Paint, boxTop: number, hBox: number): number {
 }
 
 export function composeWatermark(srcPath: string, specJson: string, callback: ComposeCallback): void {
-	const deliver = (res: ComposeResult) => {
-		UTSAndroid.getDispatcher("main").async(function (_) {
+	// 合成是 1-2 秒的重活（12MP 解码 + 绘制 + JPEG 编码），放 io 线程池执行，
+	// 回调切回主线程：JS 线程不再被阻塞，保存期间取景/预览不掉帧。
+	UTSAndroid.getDispatcher("io").async(function (_io) {
+		const res = doComposeWatermark(srcPath, specJson)
+		UTSAndroid.getDispatcher("main").async(function (_main) {
 			callback(res)
 		}, null)
-	}
+	}, null)
+}
+
+/** 同步合成主体（在 io 线程执行，禁止在此碰 UI） */
+function doComposeWatermark(srcPath: string, specJson: string): ComposeResult {
 	const spec = JSON.parse<ComposeSpec>(specJson)
 	if (spec == null) {
-		const r = { ok: false, msg: 'spec 解析失败（非法 JSON）', path: '' } as ComposeResult
-		deliver(r)
-		return
+		return { ok: false, msg: 'spec 解析失败（非法 JSON）', path: '' } as ComposeResult
 	}
 	try {
 		// 1. 像素尺寸 + EXIF 方向
@@ -321,9 +326,7 @@ export function composeWatermark(srcPath: string, specJson: string, callback: Co
 		bounds.inJustDecodeBounds = true
 		BitmapFactory.decodeFile(srcPath, bounds)
 		if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-			const r = { ok: false, msg: '照片解码失败(' + bounds.outWidth.toString() + 'x' + bounds.outHeight.toString() + ')', path: '' } as ComposeResult
-			deliver(r)
-			return
+			return { ok: false, msg: '照片解码失败(' + bounds.outWidth.toString() + 'x' + bounds.outHeight.toString() + ')', path: '' } as ComposeResult
 		}
 		const exif = new ExifInterface(srcPath)
 		const oTag = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
@@ -343,9 +346,7 @@ export function composeWatermark(srcPath: string, specJson: string, callback: Co
 		opts.inPreferredConfig = Bitmap.Config.ARGB_8888
 		let bmp = BitmapFactory.decodeFile(srcPath, opts)
 		if (bmp == null) {
-			const r = { ok: false, msg: '照片解码返回空', path: '' } as ComposeResult
-			deliver(r)
-			return
+			return { ok: false, msg: '照片解码返回空', path: '' } as ComposeResult
 		}
 		if (needRot) {
 			const m = new Matrix()
@@ -421,10 +422,9 @@ export function composeWatermark(srcPath: string, specJson: string, callback: Co
 		bmp.recycle()
 
 		const ok = { ok: true, msg: '', path: outPath } as ComposeResult
-		deliver(ok)
+		return ok
 	} catch (e: Exception) {
-		const r = { ok: false, msg: '水印合成失败: ' + e.message, path: '' } as ComposeResult
-		deliver(r)
+		return { ok: false, msg: '水印合成失败: ' + e.message, path: '' } as ComposeResult
 	}
 }
 
@@ -577,6 +577,40 @@ export function focusAt(x: number, y: number, callback: BoolCallback): void {
 		const r = { ok: false, msg: '对焦失败: ' + e.message } as BoolResult
 		deliver(r)
 	}
+}
+
+/**
+ * 设置预览显示旋转（横握拍摄适配）。
+ * 背景：系统方向锁定时 display rotation 恒为 0，PreviewView 内部始终按竖屏
+ * 正向旋转画面，横握时 4:3 横条里出现"竖容器装横向画面"的错向显示——
+ * 水印叠加在框左下，但画面内容旋转了，二者错位。
+ * 修复：横握时把 PreviewView 的 targetRotation 设为 90（画面转正、水印与
+ * 内容左下对齐）；竖握恢复 0。不影响 ImageCapture（拍照链路独立）。
+ */
+export function setPreviewRotation(deg: number, callback: BoolCallback): void {
+	UTSAndroid.getDispatcher("io").async(function (_io) {
+		let res: BoolResult
+		try {
+			const impl = getCameraImplObj()
+			const pv = impl == null
+				? null
+				: reflField(impl, 'uts.sdk.modules.DCloudUniCamera.CameraImpl', 'previewView')
+			if (pv == null) {
+				res = { ok: false, msg: '取景视图未就绪' } as BoolResult
+			} else {
+				const m = JClass.forName('androidx.camera.view.PreviewView')
+					.getMethod('setTargetRotation', JInt.TYPE)
+				m.invoke(pv, JInt.valueOf(deg.toInt()))
+				logI('CAMCTL', '预览旋转=' + deg.toString())
+				res = { ok: true, msg: '' } as BoolResult
+			}
+		} catch (e: Exception) {
+			res = { ok: false, msg: '设置预览旋转失败: ' + e.message } as BoolResult
+		}
+		UTSAndroid.getDispatcher("main").async(function (_main) {
+			callback(res)
+		}, null)
+	}, null)
 }
 
 /** 查询设备曝光补偿真实能力（索引范围 + EV 步长 + 当前值） */

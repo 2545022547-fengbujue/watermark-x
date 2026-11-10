@@ -219,7 +219,7 @@
 	import { takeMapPick } from '../../utils/store'
 	import { logI, logW, logE } from '../../utils/logger'
 	// #ifdef APP-ANDROID
-	import { writeExif, composeWatermark, ComposeSpec, focusAt, getExposureInfo, setExposure, enableVolumeShutter } from '../../uni_modules/wm-amap-location'
+	import { writeExif, composeWatermark, ComposeSpec, focusAt, getExposureInfo, setExposure, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
 	// #endif
 
 	const SIZE_MAP = new Map<string, number>([
@@ -766,7 +766,23 @@
 		levelOn.value = uni.getStorageSync('camLevel') === '1'
 		volKeyOn.value = uni.getStorageSync('camVolKey') === '1'
 
-		doLocate()
+		// 启动编排（拼多多式「缓存先行」）：先渲染上次缓存的地址与坐标，
+		// 首帧之后（相机 initdone 完成后）再静默刷新定位——定位是 AMap SDK
+		// + GPS 网络重活，不能挤在首帧关键路径上抢占 CPU。
+		const last = uni.getStorageSync('camLastLoc')
+		if (last != null && last != '') {
+			try {
+				const c = JSON.parse(last as string) as LastLoc
+				if (c != null && c.address != null) {
+					location.value = c.address
+					selLat.value = c.lat
+					selLon.value = c.lon
+				}
+			} catch (e) {
+				// 缓存坏了就当没有，等待静默刷新
+			}
+		}
+		setTimeout(() => doLocate(true), 800)
 		measureStage()
 		startTiltWatch()
 	})
@@ -784,6 +800,12 @@
 	// 横竖握持切换会改变取景框比例，重新量一次尺寸
 	watch(devLandscape, () => {
 		setTimeout(() => measureStage(), 120)
+		// #ifdef APP-ANDROID
+		// 横握时把预览画面转正（系统方向锁定下 PreviewView 默认按竖屏正向渲染，
+		// 画面会错向显示导致水印与内容错位）；竖握恢复 0。左右横握若真机实测
+		// 出现 180° 颠倒，把 90 改 270 即可。
+		setPreviewRotation(devLandscape.value ? 90 : 0, (_r) => {})
+		// #endif
 	})
 
 	onUnload(() => {
@@ -841,6 +863,8 @@
 			location.value = picked.address
 			selLat.value = picked.lat
 			selLon.value = picked.lon
+			// 手动选点结果也进启动缓存，下次打开先渲染
+			saveLocCache()
 		}
 		// 从其他页面回来时恢复音量键快门（onHide 里关掉了）
 		applyVolKey()
@@ -956,6 +980,11 @@
 				logI('CAM', '相机就绪 maxZoom=' + d.maxZoom.toString())
 			}
 			camCtx = uni.createCameraContext()
+			// 兑底：若启动即横握，devLandscape 翻转可能早于相机就绪，
+			// initdone 时按当前握持态再套一次旋转
+			// #ifdef APP-ANDROID
+			setPreviewRotation(devLandscape.value ? 90 : 0, (_r) => {})
+			// #endif
 			// 曝光能力探测：失败或 min==max==0 时 exp 保持 null，滑条不显示（自动降级）。
 			// initdone 在切前后摄后会重新触发，这里拿到的一定是当前摄像头的能力。
 			getExposureInfo((r) => {
@@ -1234,10 +1263,28 @@
 		uni.navigateTo({ url: '/pages/map-pick/map-pick' })
 	}
 
-	function doLocate(): void {
+	/** 上次定位的缓存（JSON 存 storage，启动先渲染再刷新） */
+	type LastLoc = {
+		address: string
+		lat: number
+		lon: number
+	}
+
+	/** 把当前地址与坐标写入启动缓存（定位成功 / 手动选点后各调一次） */
+	function saveLocCache(): void {
+		try {
+			const c = { address: location.value, lat: selLat.value, lon: selLon.value } as LastLoc
+			uni.setStorageSync('camLastLoc', JSON.stringify(c))
+		} catch (e) {
+			// 缓存失败不影响主流程
+		}
+	}
+
+	/** 定位：silent=true 时不弹错误提示（启动静默刷新用） */
+	function doLocate(silent: boolean = false): void {
 		if (locating.value) return
 		locating.value = true
-		logI('UI', '点击定位按钮')
+		logI('UI', silent ? '启动静默刷新定位' : '点击定位按钮')
 		locate().then((r) => {
 			locating.value = false
 			if (r.ok) {
@@ -1245,10 +1292,14 @@
 				// 坐标与文本同步记下，保存时写 EXIF（gcj02，写前转 wgs84）
 				selLat.value = r.lat
 				selLon.value = r.lon
+				saveLocCache()
 				logI('UI', '定位成功 lat=' + r.lat.toString() + ' lon=' + r.lon.toString())
 			} else {
-				logE('UI', '定位按钮返回失败: ' + r.msg)
-				uni.showToast({ title: r.msg.length > 0 ? r.msg : '定位失败', icon: 'none' })
+				logE('UI', (silent ? '静默定位' : '定位按钮') + '返回失败: ' + r.msg)
+				// 静默刷新失败不打扰用户（有缓存地址兑底）；手动点击才提示
+				if (!silent) {
+					uni.showToast({ title: r.msg.length > 0 ? r.msg : '定位失败', icon: 'none' })
+				}
 			}
 		})
 	}
