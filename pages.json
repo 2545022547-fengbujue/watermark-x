@@ -8,7 +8,8 @@
 				"navigationBarBackgroundColor": "#08080A",
 				"navigationBarTextStyle": "white",
 				"backgroundColor": "#08080A",
-				"pageOrientation": "auto"
+				"pageOrientation": "auto",
+				"disableScroll": true
 			}
 		},
 		{

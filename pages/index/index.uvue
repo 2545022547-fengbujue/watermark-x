@@ -156,9 +156,17 @@
 		<view class="actions" :style="'padding-bottom:' + (bottomInset + 18) + 'px'">
 			<template v-if="photo.length === 0">
 				<view class="btn primary" hover-class="shutter-press" style="background-color:#ffffff;flex-direction:row" @click="shoot">
-					<!-- 每个字单独旋转、排列方向不变：横握时用户视野里是竖排正立两字；竖握时仍是横排「拍照」 -->
-					<text class="btn-t dark" :style="uiRotate === 0 ? '' : 'transform:rotate(' + uiRotate + 'deg);'">拍</text>
-					<text class="btn-t dark" :style="uiRotate === 0 ? 'margin-left:2px' : 'margin-left:2px;transform:rotate(' + uiRotate + 'deg);'">照</text>
+					<!-- 竖握：正常横排「拍照」；横握：两字各自旋转、排列方向按朝向反转，
+						 保证用户视野里始终是「拍」在上「照」在下 -->
+					<template v-if="uiRotate === 0">
+						<text class="btn-t dark">拍照</text>
+					</template>
+					<template v-else>
+						<view :style="'flex-direction:' + (uiRotate === 90 ? 'row-reverse' : 'row') + ';align-items:center'">
+							<text class="btn-t dark" :style="'transform:rotate(' + uiRotate + 'deg);margin-right:1px'">拍</text>
+							<text class="btn-t dark" :style="'transform:rotate(' + uiRotate + 'deg);'">照</text>
+						</view>
+					</template>
 				</view>
 			</template>
 			<template v-else>
@@ -883,9 +891,10 @@
 	accCb = (r: any) => {
 		const ax = Math.abs(r.x)
 		const ay = Math.abs(r.y)
-		// 1.3 倍迟滞，避免手抖时来回跳
-		if (!devLandscape.value && ax > ay * 1.3) devLandscape.value = true
-		else if (devLandscape.value && ay > ax * 1.3) devLandscape.value = false
+		// 判定要严：进横屏要求接近真正横握（|x| > 2|y|，约 63°），回竖屏要求
+		// 明显竖回来（|y| > 1.35|x|）——中间是滞回区，手抖或斜着拿都不会来回跳。
+		if (!devLandscape.value && ax > ay * 2.0) devLandscape.value = true
+		else if (devLandscape.value && ay > ax * 1.35) devLandscape.value = false
 		// 预览层旋转角：横握按 ax 符号分左右，
 		// ax>0=顶朝右（rotate -90），ax<0=顶朝左（rotate +90），竖握归 0
 		let deg = 0
