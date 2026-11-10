@@ -63,14 +63,6 @@
 
 				<!-- 点击对焦框：黄色圆环，直径约 64px、描边 2px，1.5s 渐隐 -->
 				<view v-if="focusRing" class="focus-ring" :style="'left:' + (focusX - 32) + 'px;top:' + (focusY - 32) + 'px'"></view>
-
-				<!-- 曝光补偿滑条：点击对焦时随对焦框出现，范围取设备真实能力，
-					拖动中保持显示，松手后随对焦环 1.5s 渐隐 -->
-				<view v-if="exp != null && exp.max > exp.min && (focusRing || expDragging)" class="exp-box">
-					<text class="exp-t">{{ evLabel }}</text>
-					<slider class="exp-s" :min="exp.min" :max="exp.max" :step="1" :value="expIdx"
-						@changing="onExpChanging" @change="onExpChange" block-size="18" active-color="#ffd54a" />
-				</view>
 			</view>
 
 			<!-- 软件相机标识：和默认态的「系统相机」文字对称，一眼能分辨当前用哪个 -->
@@ -233,7 +225,7 @@
 	import { takeMapPick } from '../../utils/store'
 	import { logI, logW, logE } from '../../utils/logger'
 	// #ifdef APP-ANDROID
-	import { writeExif, composeWatermark, ComposeSpec, focusAt, getExposureInfo, setExposure, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
+	import { writeExif, composeWatermark, ComposeSpec, focusAt, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
 	// #endif
 
 	const SIZE_MAP = new Map<string, number>([
@@ -661,9 +653,16 @@
 	const ovH = computed<number>(() => uiRotate.value === 0 ? camBox.value[1] : camBox.value[0])
 
 	const overlayStyle = computed<string>(() => {
-		// 尺寸互换 + 旋转（transform-origin 默认中心）：视觉盒正好回贴取景区
-		if (uiRotate.value === 0) return 'width:' + ovW.value + 'px;height:' + ovH.value + 'px;'
-		return 'width:' + ovW.value + 'px;height:' + ovH.value + 'px;transform:rotate(' + uiRotate.value + 'deg);'
+		// 关键在于居中：叠加层布局尺寸互换后比 camBox 宽/高，若仍从左上角起排，
+		// 旋转围绕的是它自身中心——中心会跑到 camBox 外面，视觉整体偏移。
+		// 用负偏移把它摆到 camBox 正中心，旋转后视觉盒才正好回贴取景区。
+		const cw = camBox.value[0]
+		const ch = camBox.value[1]
+		const ow = ovW.value
+		const oh = ovH.value
+		const base = 'left:' + Math.round((cw - ow) / 2) + 'px;top:' + Math.round((ch - oh) / 2) + 'px;width:' + ow + 'px;height:' + oh + 'px;'
+		if (uiRotate.value === 0) return base
+		return base + 'transform:rotate(' + uiRotate.value + 'deg);'
 	})
 
 	const wmBoxStyle = computed<string>(() => {
@@ -1068,16 +1067,6 @@
 			camCtx = uni.createCameraContext()
 			// 相机就绪后同步一次当前朝向（横握状态下进页面/切摄像头后预览方向才不会丢）
 			setPreviewRotation(uiRotate.value, (_r) => {})
-			// 曝光能力探测：失败或 min==max==0 时 exp 保持 null，滑条不显示（自动降级）。
-			// initdone 在切前后摄后会重新触发，这里拿到的一定是当前摄像头的能力。
-			getExposureInfo((r) => {
-				if (r.ok && r.max > r.min) {
-					exp.value = r
-					expIdx.value = Math.round(r.current)
-				} else {
-					exp.value = null
-				}
-			})
 		} catch (x) {
 			// 变焦拿不到上下文就不响应捏合，不影响拍照
 		}
@@ -1204,17 +1193,7 @@
 	const focusX = ref(0)
 	const focusY = ref(0)
 	let focusFadeTimer = -1
-	const exp = ref<any>(null)
-	const expIdx = ref(0)
-	const expDragging = ref(false)
 	const volKeyOn = ref(false)
-
-	/** 当前 EV 值（索引×步长，索引可为负） */
-	const evLabel = computed<string>(() => {
-		const e = exp.value
-		if (e == null) return ''
-		return (expIdx.value * e.step).toFixed(1) + 'EV'
-	})
 
 	function onCamTap(e: any): void {
 		if (camMode.value !== 'inapp' || photo.value.length > 0 || busy.value) return
@@ -1233,38 +1212,14 @@
 		if (focusFadeTimer >= 0) clearTimeout(focusFadeTimer)
 		focusFadeTimer = setTimeout(() => {
 			focusRing.value = false
-			expDragging.value = false
 		}, 1500)
 		// PreviewView 的 MeteringPointFactory 自带 FILL_CENTER 裁剪映射，
-		// 取景框内局部坐标直接可用（官方文档明示预览为 aspectFill）
+		// 取景框内局部坐标直接可用（官方文档明示预览为 aspectFill）；
+		// 测光/曝光全交由相机自动（同系统相机默认行为），不提供手动 EV。
 		focusAt(lx, ly, (r) => {
 			if (!r.ok) logW('CAMCTL', '对焦未生效: ' + r.msg)
 		})
 		// #endif
-	}
-
-	function onExpChanging(e: any): void {
-		// 拖动中实时生效并保持滑条显示（渐隐被拖动打断时重新计时）
-		const v = Math.round(e.detail.value)
-		if (v != expIdx.value) {
-			expIdx.value = v
-			// #ifdef APP-ANDROID
-			setExposure(v, (r) => {
-				if (!r.ok) logW('CAMCTL', '曝光未生效: ' + r.msg)
-			})
-			// #endif
-		}
-		if (focusFadeTimer >= 0) clearTimeout(focusFadeTimer)
-		expDragging.value = true
-	}
-
-	function onExpChange(_e: any): void {
-		// 松手后随对焦环 1.5s 渐隐
-		if (focusFadeTimer >= 0) clearTimeout(focusFadeTimer)
-		focusFadeTimer = setTimeout(() => {
-			focusRing.value = false
-			expDragging.value = false
-		}, 1500)
 	}
 
 	function toggleVolKey(): void {
@@ -2407,26 +2362,6 @@
 		border-style: solid;
 		border-color: #ffd54a;
 		border-radius: 32px;
-	}
-
-	/* 曝光补偿滑条：点击对焦时随对焦框出现，拖动中保持显示 */
-	.exp-box {
-		position: absolute;
-		left: 16px;
-		right: 16px;
-		bottom: 12px;
-		flex-direction: row;
-		align-items: center;
-	}
-
-	.exp-t {
-		font-size: 12px;
-		color: #ffffff;
-		width: 56px;
-	}
-
-	.exp-s {
-		flex: 1;
 	}
 
 	/* 辅助开关（面板行内的小段选择钮，样式与档位分段按钮同族） */
