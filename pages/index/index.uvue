@@ -1,5 +1,5 @@
 <template>
-	<view class="app">
+	<view class="app" :style="appStyle">
 		<!-- 取景区 -->
 		<view class="stage">
 			<!-- 默认不显示预览：留一个淡化的相机轮廓，用形状说明这里是拍照区 -->
@@ -219,7 +219,7 @@
 	import { takeMapPick } from '../../utils/store'
 	import { logI, logW, logE } from '../../utils/logger'
 	// #ifdef APP-ANDROID
-	import { writeExif, composeWatermark, ComposeSpec, focusAt, getExposureInfo, setExposure, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
+	import { writeExif, composeWatermark, ComposeSpec, focusAt, getExposureInfo, setExposure, enableVolumeShutter } from '../../uni_modules/wm-amap-location'
 	// #endif
 
 	const SIZE_MAP = new Map<string, number>([
@@ -614,16 +614,12 @@
 	 * 因为横屏构图必须有横向的框，水印才会跟着落到横框的左下角。
 	 */
 	const camBox = computed<number[]>(() => {
+		// 恒铺满取景区（小米横握同款）：竖握铺满竖屏、横握（内容层旋转后）铺满
+		// 旋转坐标系的横向区域，不做固定比例小窗
 		const sw = stageW.value
 		const sh = stageH.value
 		if (sw <= 0 || sh <= 0) return [0, 0]
-		if (!devLandscape.value) {
-			return [Math.round(sw), Math.round(sh)]
-		}
-		const rw = 4
-		const rh = 3
-		const k = Math.min(sw / rw, sh / rh)
-		return [Math.round(rw * k), Math.round(rh * k)]
+		return [Math.round(sw), Math.round(sh)]
 	})
 
 	const camBoxStyle = computed<string>(() => 'width:' + camBox.value[0] + 'px;height:' + camBox.value[1] + 'px;')
@@ -655,14 +651,8 @@
 		const sw = stageW.value
 		const sh = stageH.value
 		if (sw <= 0 || sh <= 0) return 0
-		// 竖握铺满取景区，短边就是容器短边；横握是 4:3 横条，短边是高
-		if (!devLandscape.value) {
-			return Math.round(sw < sh ? sw : sh)
-		}
-		const k = Math.min(sw / 4, sh / 3)
-		const w = 4 * k
-		const h = 3 * k
-		return Math.round(w < h ? w : h)
+		// 取景框恒铺满，短边就是容器短边
+		return Math.round(sw < sh ? sw : sh)
 	})
 
 	// ---- 成品水印尺寸 ----
@@ -743,8 +733,46 @@
 	const liveBarW = computed<number>(() => Math.max(1, Math.round(liveTime.value * 0.072)))
 	const liveBarH = computed<number>(() => Math.round(liveTime.value * 1.084))
 
-	const wmBoxStyle = computed<string>(() => 'left:' + padLeft.value + 'px;bottom:' + padBottom.value + 'px;')
-	const liveBoxStyle = computed<string>(() => 'left:' + livePad.value + 'px;bottom:' + livePadB.value + 'px;')
+	/**
+	 * 页面内容层旋转（小米相机 RotateLayout 同构）：系统方向锁定下横握时，
+	 * 竖屏容器内把内容层整体旋转 90°，用户看到完整横屏界面。
+	 * 0=竖握不转；-90=顶朝右横握（容器逆时针转，布局左上→视觉左下）；
+	 * +90=顶朝左横握（布局右下→视觉左下）。
+	 */
+	const uiRotate = ref(0)
+	const appW = ref(0)
+	const appH = ref(0)
+
+	const appStyle = computed<string>(() => {
+		if (uiRotate.value === 0 || appW.value <= 0) return ''
+		// 尺寸互换 + 旋转（transform-origin 默认中心），旋转后视觉铺满竖屏容器
+		return 'width:' + appH.value + 'px;height:' + appW.value + 'px;transform:rotate(' + uiRotate.value + 'deg);'
+	})
+
+	const wmBoxStyle = computed<string>(() => {
+		// 与小米相机同构：水印位置随内容层旋转做角映射，保证横握时水印在
+		// 用户视野（=横屏照片坐标系）的左下角，预览与成品所见即所得。
+		if (uiRotate.value === 0) {
+			return 'left:' + padLeft.value + 'px;bottom:' + padBottom.value + 'px;'
+		}
+		if (uiRotate.value === -90) {
+			// 顶朝右：布局左上角 = 视觉左下；距视觉左=布局顶距、距视觉下=布局左距
+			return 'left:' + padBottom.value + 'px;top:' + padLeft.value + 'px;'
+		}
+		// 顶朝左：布局右下角 = 视觉左下
+		return 'right:' + padBottom.value + 'px;bottom:' + padLeft.value + 'px;'
+	})
+
+	const liveBoxStyle = computed<string>(() => {
+		// 与 wmBoxStyle 同一套角映射（预览与成品所见即所得）
+		if (uiRotate.value === 0) {
+			return 'left:' + livePad.value + 'px;bottom:' + livePadB.value + 'px;'
+		}
+		if (uiRotate.value === -90) {
+			return 'left:' + livePadB.value + 'px;top:' + livePad.value + 'px;'
+		}
+		return 'right:' + livePadB.value + 'px;bottom:' + livePad.value + 'px;'
+	})
 	const barStyle = computed<string>(() =>
 		'width:' + barW.value + 'px;height:' + barH.value + 'px;margin-left:' + gapLine.value + 'px;margin-right:' + gapLine.value + 'px;'
 	)
@@ -782,12 +810,16 @@
 				// 缓存坏了就当没有，等待静默刷新
 			}
 		}
+		// 内容层旋转基准尺寸（竖屏 Activity 下恒为屏宽×屏高）
+		appW.value = win.windowWidth
+		appH.value = win.windowHeight
+
 		setTimeout(() => doLocate(true), 800)
 		measureStage()
 		startTiltWatch()
 	})
 
-	// 横竖屏切换后重测，否则字号和成品尺寸还停在旧值。
+	// 横竖握持切换/内容层旋转后重测，否则字号和成品尺寸还停在旧值。
 	// 原先写的是 uni.onWindowResize —— uni-app x 的 App 端没有这个函数（运行时报
 	// "uni.onWindowResize is not a function" 并让 onReady 中断），要用页面生命周期 onResize。
 	onResize(() => {
@@ -797,15 +829,16 @@
 		}, 200)
 	})
 
+	watch(uiRotate, () => {
+		setTimeout(() => {
+			measureStage()
+			if (photo.value.length > 0) layoutShot()
+		}, 200)
+	})
+
 	// 横竖握持切换会改变取景框比例，重新量一次尺寸
 	watch(devLandscape, () => {
 		setTimeout(() => measureStage(), 120)
-		// #ifdef APP-ANDROID
-		// 横握时把预览画面转正（系统方向锁定下 PreviewView 默认按竖屏正向渲染，
-		// 画面会错向显示导致水印与内容错位）；竖握恢复 0。左右横握若真机实测
-		// 出现 180° 颠倒，把 90 改 270 即可。
-		setPreviewRotation(devLandscape.value ? 90 : 0, (_r) => {})
-		// #endif
 	})
 
 	onUnload(() => {
@@ -819,20 +852,27 @@
 
 	/** 用加速度计判断横竖握持：横向时 X 轴的重力分量占优，纵向时 Y 轴占优 */
 	function startTiltWatch(): void {
-		accCb = (r: any) => {
-			const ax = Math.abs(r.x)
-			const ay = Math.abs(r.y)
-			// 1.3 倍迟滞，避免手抖时来回跳
-			if (!devLandscape.value && ax > ay * 1.3) devLandscape.value = true
-			else if (devLandscape.value && ay > ax * 1.3) devLandscape.value = false
-			// 水平仪：绕镜头轴（z）的倾角，只看屏幕平面内的重力分量，
-			// 竖握以 y 为主轴、横握以 x 为主轴。57.296 = 180/π，弧度转角度。
-			const rad = devLandscape.value
-				? Math.atan2(Math.abs(r.y), Math.abs(r.x))
-				: Math.atan2(Math.abs(r.x), Math.abs(r.y))
-			const deg = Math.round(rad * 57.296)
-			if (deg != tiltDeg.value) tiltDeg.value = deg
+	accCb = (r: any) => {
+		const ax = Math.abs(r.x)
+		const ay = Math.abs(r.y)
+		// 1.3 倍迟滞，避免手抖时来回跳
+		if (!devLandscape.value && ax > ay * 1.3) devLandscape.value = true
+		else if (devLandscape.value && ay > ax * 1.3) devLandscape.value = false
+		// 内容层旋转角（小米 RotateLayout 同构）：横握按 ax 符号分左右，
+		// ax>0=顶朝右（rotate -90），ax<0=顶朝左（rotate +90），竖握归 0
+		let deg = 0
+		if (devLandscape.value) {
+			deg = r.x > 0 ? -90 : 90
 		}
+		if (deg != uiRotate.value) uiRotate.value = deg
+		// 水平仪：绕镜头轴（z）的倾角，只看屏幕平面内的重力分量，
+		// 竖握以 y 为主轴、横握以 x 为主轴。57.296 = 180/π，弧度转角度。
+		const rad = devLandscape.value
+			? Math.atan2(Math.abs(r.y), Math.abs(r.x))
+			: Math.atan2(Math.abs(r.x), Math.abs(r.y))
+		const d = Math.round(rad * 57.296)
+		if (d != tiltDeg.value) tiltDeg.value = d
+	}
 		uni.onAccelerometerChange(accCb)
 		uni.startAccelerometer({
 			interval: 'normal',
@@ -980,11 +1020,6 @@
 				logI('CAM', '相机就绪 maxZoom=' + d.maxZoom.toString())
 			}
 			camCtx = uni.createCameraContext()
-			// 兑底：若启动即横握，devLandscape 翻转可能早于相机就绪，
-			// initdone 时按当前握持态再套一次旋转
-			// #ifdef APP-ANDROID
-			setPreviewRotation(devLandscape.value ? 90 : 0, (_r) => {})
-			// #endif
 			// 曝光能力探测：失败或 min==max==0 时 exp 保持 null，滑条不显示（自动降级）。
 			// initdone 在切前后摄后会重新触发，这里拿到的一定是当前摄像头的能力。
 			getExposureInfo((r) => {

@@ -579,40 +579,6 @@ export function focusAt(x: number, y: number, callback: BoolCallback): void {
 	}
 }
 
-/**
- * 设置预览显示旋转（横握拍摄适配）。
- * 背景：系统方向锁定时 display rotation 恒为 0，PreviewView 内部始终按竖屏
- * 正向旋转画面，横握时 4:3 横条里出现"竖容器装横向画面"的错向显示——
- * 水印叠加在框左下，但画面内容旋转了，二者错位。
- * 修复：横握时把 PreviewView 的 targetRotation 设为 90（画面转正、水印与
- * 内容左下对齐）；竖握恢复 0。不影响 ImageCapture（拍照链路独立）。
- */
-export function setPreviewRotation(deg: number, callback: BoolCallback): void {
-	UTSAndroid.getDispatcher("io").async(function (_io) {
-		let res: BoolResult
-		try {
-			const impl = getCameraImplObj()
-			const pv = impl == null
-				? null
-				: reflField(impl, 'uts.sdk.modules.DCloudUniCamera.CameraImpl', 'previewView')
-			if (pv == null) {
-				res = { ok: false, msg: '取景视图未就绪' } as BoolResult
-			} else {
-				const m = JClass.forName('androidx.camera.view.PreviewView')
-					.getMethod('setTargetRotation', JInt.TYPE)
-				m.invoke(pv, JInt.valueOf(deg.toInt()))
-				logI('CAMCTL', '预览旋转=' + deg.toString())
-				res = { ok: true, msg: '' } as BoolResult
-			}
-		} catch (e: Exception) {
-			res = { ok: false, msg: '设置预览旋转失败: ' + e.message } as BoolResult
-		}
-		UTSAndroid.getDispatcher("main").async(function (_main) {
-			callback(res)
-		}, null)
-	}, null)
-}
-
 /** 查询设备曝光补偿真实能力（索引范围 + EV 步长 + 当前值） */
 export function getExposureInfo(callback: ExposureInfoCallback): void {
 	const deliver = (res: ExposureInfo) => {
