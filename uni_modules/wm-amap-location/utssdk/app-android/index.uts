@@ -25,9 +25,9 @@ import Color from 'android.graphics.Color'
 import FileOutputStream from 'java.io.FileOutputStream'
 import System from 'java.lang.System'
 import View from 'android.view.View'
-import ViewGroup from 'android.view.ViewGroup'
 import KeyEvent from 'android.view.KeyEvent'
-import FrameLayout from 'android.widget.FrameLayout'
+import UniActivityKeyEventCallback from 'io.dcloud.uniappxv.runtime.UniActivityKeyEventCallback'
+import UniActivityParams from 'io.dcloud.uniappxv.runtime.UniActivityParams'
 import JClass from 'java.lang.Class'
 import JFloat from 'java.lang.Float'
 import JInt from 'java.lang.Integer'
@@ -653,63 +653,55 @@ export function setExposure(index: number, callback: BoolCallback): void {
 	}
 }
 
-// ---- 音量键快门（焦点视图拦截按键） ----
+// ---- 音量键快门（官方按键回调通道） ----
+// 实测勘误：app-runtime-release.aar 实际在 UTS 插件编译 classpath 上（probe 编译三次
+// 验证：import/extends/override 均通过），先前「不在 classpath」的结论是缓存状态下的
+// 编译假象。官方通道比焦点视图方案干净：无焦点抢占边界、框架直接分发。
 
-let volView: View | null = null
+let keyCbImpl: VolumeKeyEventCallbackImpl | null = null
 let volumeKeyCb: VolumeKeyCallback | null = null
 
+class VolumeKeyEventCallbackImpl extends UniActivityKeyEventCallback {
+	constructor() {
+		super()
+	}
+	/** onPreKeyDown 在 super（音量处理）之前触发，returnResult=true 即拦截且音量不变 */
+	override onPreKeyDown(params: UniActivityParams, keyCode: Int, event: KeyEvent | null): void {
+		if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+			// setReturnResult 走反射：该框架类被 r8 处理过，Kotlin 静态解析其成员失败
+			// （方法实测存在，javap 可见），反射调用绕开解析问题
+			JClass.forName('io.dcloud.uniappxv.runtime.UniActivityParams')
+				.getMethod('setReturnResult', JClass.forName('java.lang.Object'))
+				.invoke(params, true)
+			const cb = volumeKeyCb
+			if (cb != null) {
+				const r = { keyCode: Number.from(keyCode) } as VolumeKeyResult
+				cb(r)
+			}
+		}
+	}
+}
+
 /**
- * 开/关音量键快门。原理：往窗口挂一个 1×1 可聚焦视图并持焦点，
- * 按键分发到焦点视图的 OnKeyListener 先于系统音量处理——
- * 拦截上下音量键返回 true = 触发快门且音量不变；其余按键（含返回键）一律放行。
- * enable=true 幂等（已有视图则只重新拉焦点）；enable=false 移除视图恢复原生行为。
- * 已知边界：系统弹窗抢焦点时拦截暂时失效（表现为按键恢复音量，无副作用）。
+ * 开/关音量键快门。enable=true 注册官方按键回调（全局生效，页面侧用
+ * onShow/onHide + JS 守卫控制时机）；enable=false 反注册。
+ * 重复 enable 幂等（已注册则只刷新回调）。
  */
 export function enableVolumeShutter(enable: boolean, onKey: VolumeKeyCallback): void {
-	volumeKeyCb = onKey
-	UTSAndroid.getDispatcher("main").async(function (_) {
-		try {
-			const activity = UTSAndroid.getUniActivity()!
-			if (enable) {
-				if (volView != null) {
-					volView!.requestFocus()
-					return
-				}
-				const v = new View(activity)
-				v.setLayoutParams(new FrameLayout.LayoutParams(1, 1))
-				v.setFocusableInTouchMode(true)
-				v.setOnKeyListener(new (class implements View.OnKeyListener {
-					override onKey(v: View, keyCode: Int, event: KeyEvent): boolean {
-						if (event.getAction() == KeyEvent.ACTION_DOWN
-							&& (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
-							const cb = volumeKeyCb
-							if (cb != null) {
-								const r = { keyCode: Number.from(keyCode) } as VolumeKeyResult
-								cb(r)
-							}
-							return true
-						}
-						return false
-					}
-				}))
-				const decor = activity.getWindow().getDecorView() as ViewGroup
-				decor.addView(v)
-				v.requestFocus()
-				volView = v
-				logI('CAMCTL', '音量键快门已开启')
-			} else {
-				const v = volView
-				if (v != null) {
-					const parent = v.getParent()
-					if (parent != null) {
-						(parent as ViewGroup).removeView(v)
-					}
-					volView = null
-				}
-				logI('CAMCTL', '音量键快门已关闭')
-			}
-		} catch (e: Exception) {
-			logW('CAMCTL', '音量键快门开关失败: ' + e.message)
+	if (enable) {
+		volumeKeyCb = onKey
+		if (keyCbImpl == null) {
+			keyCbImpl = new VolumeKeyEventCallbackImpl()
+			UTSAndroid.onActivityCallback(keyCbImpl!)
 		}
-	}, null)
+		logI('CAMCTL', '音量键快门已开启')
+	} else {
+		const impl = keyCbImpl
+		if (impl != null) {
+			UTSAndroid.offActivityCallback(impl)
+			keyCbImpl = null
+		}
+		volumeKeyCb = null
+		logI('CAMCTL', '音量键快门已关闭')
+	}
 }

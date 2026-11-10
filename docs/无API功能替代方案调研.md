@@ -93,11 +93,17 @@ requestFocus，其 OnKeyListener 拦截 KEYCODE_VOLUME_UP/DOWN 返回 true，
 
 **实现方案**（`enableVolumeShutter(enable, callback)`，纯 View 机制零反射）：
 
-> 2026-11-10 补充：实施时先试过更优雅的官方通道（`UTSAndroid.onActivityCallback` +
-> `UniActivityKeyEventCallback.onPreKeyDown` + `returnResult` 拦截），但回调基类在
-> app-runtime-release.aar 里，不在 UTS 插件编译 classpath（老坑：插件 classpath 只认
-> 插件 libs 目录），要用就得临时注入 60MB 的 aar——成本不成比例，弃用。
-> 焦点视图方案只用 android.view 公开类（永远在 classpath），实现如下。
+> 2026-11-10 勘误（A-G 七组对照实验定案）：最初实施用的正是官方通道
+> （`UTSAndroid.onActivityCallback` + `UniActivityKeyEventCallback.onPreKeyDown` +
+> `returnResult` 拦截），中途一度误判「app-runtime 不在插件编译 classpath」而改试
+> 焦点视图——真相是本地打包脚本（pack.py）自设的 `UNI_APP_PLATFORM=android` 环境变量
+> 让 uts.js 走离线 SDK 编译模式：Kotlin classpath 只认插件 libs，且 UTS 前端类型注册表
+> 不识别 io.dcloud.uniappxv.runtime.* 框架内部类。**去掉该变量后官方通道完整可用**
+> （SDK aar 全在 classpath，exifinterface 注入也不再必要）。教训：报错先查自己的
+> 构建环境，不要归咎框架。最终定案=官方通道，另有两处 UTS 写法要点：
+> ① 官方示例的子类必须显式 `constructor(){super()}`，`event` 参数是 `KeyEvent | null`；
+> ② `setReturnResult` 对 r8 处理过的框架类 Kotlin 静态解析失败（javap 实证方法存在），
+> 用一行反射调用绕过。
 
 1. 插件里 `UTSAndroid.getUniActivity()` → `getWindow().getDecorView()` →
    addView 一个 0×0、focusableInTouchMode 的 View → `requestFocus()`；
