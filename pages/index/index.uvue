@@ -24,34 +24,39 @@
 					@error="onCamError"
 				></camera>
 
-				<view class="wm-live" :style="liveBoxStyle">
-					<view class="wm-head">
-						<text class="wm-time" :style="'font-size:' + liveTime + 'px'">{{ timeText }}</text>
-						<view class="wm-bar" :style="liveBarStyle"></view>
-						<view class="wm-side">
-							<text class="wm-date" :style="'font-size:' + liveDate + 'px'">{{ dateText }}</text>
-							<text class="wm-week" :style="'font-size:' + liveWeek + 'px;margin-top:' + liveGapWeek + 'px'">{{ weekText }}</text>
+				<!-- 叠加层代理：uvue 自绘的取景叠加元素（水印/网格/水平仪）放这里，
+					 横握时由这一层做尺寸互换+旋转——camera 是原生渲染层不吃 transform，
+					 所以 camBox 本身不转，画面方向由插件的 targetRotation 负责 -->
+				<view class="ov" :style="overlayStyle">
+					<view class="wm-live" :style="liveBoxStyle">
+						<view class="wm-head">
+							<text class="wm-time" :style="'font-size:' + liveTime + 'px'">{{ timeText }}</text>
+							<view class="wm-bar" :style="liveBarStyle"></view>
+							<view class="wm-side">
+								<text class="wm-date" :style="'font-size:' + liveDate + 'px'">{{ dateText }}</text>
+								<text class="wm-week" :style="'font-size:' + liveWeek + 'px;margin-top:' + liveGapWeek + 'px'">{{ weekText }}</text>
+							</view>
+						</view>
+						<view class="wm-loc-box" :style="'margin-top:' + liveGapLoc + 'px'">
+							<text
+								v-for="(ln, i) in liveLocLines"
+								:key="i"
+								class="wm-loc"
+								:style="'font-size:' + liveLoc + 'px;width:' + (i === 0 ? liveLocW : liveLocW2) + 'px' + (i > 0 ? ';margin-top:' + liveLocGap + 'px' : '')"
+							>{{ ln }}</text>
 						</view>
 					</view>
-					<view class="wm-loc-box" :style="'margin-top:' + liveGapLoc + 'px'">
-						<text
-							v-for="(ln, i) in liveLocLines"
-							:key="i"
-							class="wm-loc"
-							:style="'font-size:' + liveLoc + 'px;width:' + (i === 0 ? liveLocW : liveLocW2) + 'px' + (i > 0 ? ';margin-top:' + liveLocGap + 'px' : '')"
-						>{{ ln }}</text>
-					</view>
+
+					<!-- 构图网格线（3x3）：开关在顶部图标行，持久化 -->
+					<view v-if="gridOn" class="gline v" :style="'left:' + gridV1 + 'px'"></view>
+					<view v-if="gridOn" class="gline v" :style="'left:' + gridV2 + 'px'"></view>
+					<view v-if="gridOn" class="gline h" :style="'top:' + gridH1 + 'px'"></view>
+					<view v-if="gridOn" class="gline h" :style="'top:' + gridH2 + 'px'"></view>
+
+					<!-- 水平仪：倾角读数，超阈值时文字变红 + 取景框红边 -->
+					<text v-if="levelOn" class="level-t" :class="{ bad: tiltDeg > 5 }">{{ tiltDeg }}°</text>
+					<view v-if="levelOn && tiltDeg > 5" class="level-edge"></view>
 				</view>
-
-				<!-- 构图网格线（3x3）：开关在面板「辅助」行，持久化 -->
-				<view v-if="gridOn" class="gline v" :style="'left:' + gridV1 + 'px'"></view>
-				<view v-if="gridOn" class="gline v" :style="'left:' + gridV2 + 'px'"></view>
-				<view v-if="gridOn" class="gline h" :style="'top:' + gridH1 + 'px'"></view>
-				<view v-if="gridOn" class="gline h" :style="'top:' + gridH2 + 'px'"></view>
-
-				<!-- 水平仪：倾角读数，超阈值时文字变红 + 取景框红边 -->
-				<text v-if="levelOn" class="level-t" :class="{ bad: tiltDeg > 5 }">{{ tiltDeg }}°</text>
-				<view v-if="levelOn && tiltDeg > 5" class="level-edge"></view>
 
 				<!-- 双指变焦时的倍数提示 -->
 				<text v-if="zoomTag" class="zoom-t">{{ zoomLabel }}</text>
@@ -228,7 +233,7 @@
 	import { takeMapPick } from '../../utils/store'
 	import { logI, logW, logE } from '../../utils/logger'
 	// #ifdef APP-ANDROID
-	import { writeExif, composeWatermark, ComposeSpec, focusAt, getExposureInfo, setExposure, enableVolumeShutter } from '../../uni_modules/wm-amap-location'
+	import { writeExif, composeWatermark, ComposeSpec, focusAt, getExposureInfo, setExposure, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
 	// #endif
 
 	const SIZE_MAP = new Map<string, number>([
@@ -632,22 +637,33 @@
 	})
 
 	/**
-	 * 横握取景（小米相机同款行为）：布局完全不转（快门、模式栏、设置都在
-	 * 竖屏原位），只有取景预览层（camBox）整体旋转 90°——横握时预览画面
-	 * 旋转后铺满用户横向视野，不再是"竖屏里播横视频"的压扁观感。
-	 * 框内的网格线、水平仪、水印预览跟框一起转，文字自动变成视野正向；
-	 * 拍照链路（composeWatermark 按照片坐标系画水印）不受预览旋转影响。
-	 * 0=竖握不转；-90=顶朝右横握；+90=顶朝左横握。
+	 * 横握取景（对照参考机型的真实行为：界面不整体旋转）。
+	 * 分两层处理方向：
+	 *   1. 预览画面（camera 原生层，不吃 CSS transform）—— 由插件的
+	 *      CameraX targetRotation 负责，横握时画面内容在页面坐标里转 90°，
+	 *      用户在横握视野里看到的就是正立画面；
+	 *   2. 取景叠加（水印/网格/水平仪，uvue 自绘）—— 装进 overlayStyle 代理层，
+	 *      横握时这一层尺寸互换+旋转，叠加元素跟着画面坐标系一起转、贴角精确。
+	 * 0=竖握；-90=顶朝右；+90=顶朝左（用户约定横握=顶朝左，充电口在右手）。
 	 */
 	const uiRotate = ref(0)
 
 	const camBoxStyle = computed<string>(() => {
-		// 竖握铺满取景区；横握时尺寸互换 + 旋转（stage 有 overflow:hidden，
-		// 互换后旋转的视觉盒正好贴合取景区，左右不会被裁）
+		// camBox 恒为竖窗铺满取景区：camera 布局与画面方向都交给 targetRotation，
+		// 这一层绝不做尺寸互换/旋转（会连带改变 camera 的 surface 比例，方向被抵消）
 		const sw = camBox.value[0]
 		const sh = camBox.value[1]
-		if (uiRotate.value === 0) return 'width:' + sw + 'px;height:' + sh + 'px;'
-		return 'width:' + sh + 'px;height:' + sw + 'px;transform:rotate(' + uiRotate.value + 'deg);'
+		return 'width:' + sw + 'px;height:' + sh + 'px;'
+	})
+
+	/** 叠加层（水印/网格/水平仪）的尺寸：竖握=camBox；横握=尺寸互换 */
+	const ovW = computed<number>(() => uiRotate.value === 0 ? camBox.value[0] : camBox.value[1])
+	const ovH = computed<number>(() => uiRotate.value === 0 ? camBox.value[1] : camBox.value[0])
+
+	const overlayStyle = computed<string>(() => {
+		// 尺寸互换 + 旋转（transform-origin 默认中心）：视觉盒正好回贴取景区
+		if (uiRotate.value === 0) return 'width:' + ovW.value + 'px;height:' + ovH.value + 'px;'
+		return 'width:' + ovW.value + 'px;height:' + ovH.value + 'px;transform:rotate(' + uiRotate.value + 'deg);'
 	})
 
 	const wmBoxStyle = computed<string>(() => {
@@ -657,16 +673,17 @@
 	})
 
 	const liveBoxStyle = computed<string>(() => {
-		// live 在旋转的 camBox 内部：位置按"横握视野左下"做框内角映射
+		// live 在已旋转的叠加层内部，位置按"用户视野左下"做框内角映射：
+		//   顶朝左（叠加层顺时针 90）：视野左下=页面左上=框内左下
+		//   顶朝右（叠加层逆时针 90）：视野左下=页面右下=框内右下
+		// 距视野左一律 livePad、距视野下一律 livePadB，与竖握观感一致。
 		if (uiRotate.value === 0) {
 			return 'left:' + livePad.value + 'px;bottom:' + livePadB.value + 'px;'
 		}
 		if (uiRotate.value === -90) {
-			// 顶朝右（框逆时针转）：视野左=框内上、视野下=框内左
-			return 'left:' + livePadB.value + 'px;top:' + livePad.value + 'px;'
+			return 'right:' + livePad.value + 'px;bottom:' + livePadB.value + 'px;'
 		}
-		// 顶朝左（框顺时针转）：视野左=框内下、视野下=框内右
-		return 'right:' + livePadB.value + 'px;bottom:' + livePad.value + 'px;'
+		return 'left:' + livePadB.value + 'px;bottom:' + livePad.value + 'px;'
 	})
 
 	/** 自定义导航栏后页面会顶到屏幕最上面，提示条要让开状态栏 */
@@ -786,6 +803,13 @@
 	)
 
 	let accCb: any = null
+
+	// 横竖握切换：camera 原生层不吃 CSS transform，预览方向由插件在原生层旋转
+	watch(uiRotate, (deg) => {
+		// #ifdef APP-ANDROID
+		setPreviewRotation(deg, (_r) => {})
+		// #endif
+	})
 
 	onReady(() => {
 		const win = uni.getWindowInfo()
@@ -1029,10 +1053,10 @@
 	const zoomLabel = computed<string>(() => zoomVal.value.toFixed(1) + 'x')
 
 	/** 网格线三分位（随取景框尺寸走） */
-	const gridV1 = computed<number>(() => Math.round(camBox.value[0] / 3))
-	const gridV2 = computed<number>(() => Math.round(camBox.value[0] * 2 / 3))
-	const gridH1 = computed<number>(() => Math.round(camBox.value[1] / 3))
-	const gridH2 = computed<number>(() => Math.round(camBox.value[1] * 2 / 3))
+	const gridV1 = computed<number>(() => Math.round(ovW.value / 3))
+	const gridV2 = computed<number>(() => Math.round(ovW.value * 2 / 3))
+	const gridH1 = computed<number>(() => Math.round(ovH.value / 3))
+	const gridH2 = computed<number>(() => Math.round(ovH.value * 2 / 3))
 
 	function onCamInit(e: any): void {
 		try {
@@ -1042,6 +1066,8 @@
 				logI('CAM', '相机就绪 maxZoom=' + d.maxZoom.toString())
 			}
 			camCtx = uni.createCameraContext()
+			// 相机就绪后同步一次当前朝向（横握状态下进页面/切摄像头后预览方向才不会丢）
+			setPreviewRotation(uiRotate.value, (_r) => {})
 			// 曝光能力探测：失败或 min==max==0 时 exp 保持 null，滑条不显示（自动降级）。
 			// initdone 在切前后摄后会重新触发，这里拿到的一定是当前摄像头的能力。
 			getExposureInfo((r) => {
@@ -1854,6 +1880,13 @@
 		font-size: 12px;
 		color: #45454e;
 		margin-top: 14px;
+	}
+
+	/* 取景叠加层代理：横握时整层旋转，水印/网格/水平仪跟随画面坐标系 */
+	.ov {
+		position: absolute;
+		left: 0;
+		top: 0;
 	}
 
 	/* 取景框容器：宽高比随握持方向变，camera 和水印都以它为定位基准 */

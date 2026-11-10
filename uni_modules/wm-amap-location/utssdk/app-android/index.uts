@@ -653,6 +653,54 @@ export function setExposure(index: number, callback: BoolCallback): void {
 	}
 }
 
+// ---- 预览方向（CameraX targetRotation） ----
+// camera 组件是原生渲染层，不吃 uvue 的 CSS transform：横握时页面层能转的只有
+// 自绘 view（水印/网格），预览画面方向必须从原生层解。
+//
+// 原理（等价于旧 Camera API 的 setDisplayOrientation）：
+//   CameraX 按 Preview 的 targetRotation 决定输出帧的旋转，语义是
+//   「在 rotation=R 的显示面上内容正立」。R 取 Surface.Rotation 枚举，
+//   ROTATION_90 的定义是「屏幕相对自然方向逆时针转 90」= 顶朝左横握。
+//   因此顶朝左 -> 90、顶朝右 -> 270、竖握 -> 0。
+//
+// 只调 preview useCase，不碰 PreviewView 的尺寸/rotation：
+// CameraX 会按目标方向裁剪输出帧并以 Surface 尺寸填满，改布局反而让
+// buffer 比例跟着变、方向被抵消。ImageCapture 是独立 useCase，拍照方向不受影响。
+
+export function setPreviewRotation(deg: number, callback: BoolCallback): void {
+	UTSAndroid.getDispatcher("main").async(function (_) {
+		let failMsg = ''
+		try {
+			const impl = getCameraImplObj()
+			if (impl == null) {
+				failMsg = '相机未就绪'
+			} else {
+				const preview = reflField(impl, 'uts.sdk.modules.DCloudUniCamera.CameraImpl', 'preview')
+				if (preview == null) {
+					failMsg = 'Preview 不可用'
+				} else {
+					const d = deg.toInt()
+					// 页面角 -> Surface.Rotation：90=顶朝左，270=顶朝右
+					let target = 0
+					if (d == 90) target = 90
+					else if (d == -90) target = 270
+					JClass.forName('androidx.camera.core.Preview')
+						.getMethod('setTargetRotation', JInt.TYPE)
+						.invoke(preview, target)
+					logI('CAMCTL', '预览 targetRotation=' + target.toString())
+				}
+			}
+		} catch (e: Exception) {
+			failMsg = '预览方向设置失败: ' + e.message
+		}
+		if (failMsg.length > 0) {
+			logW('CAMCTL', failMsg)
+		}
+		const r = { ok: failMsg.length == 0, msg: failMsg } as BoolResult
+		callback(r)
+	}, null)
+}
+
 // ---- 音量键快门（官方按键回调通道） ----
 // 实测勘误：app-runtime-release.aar 实际在 UTS 插件编译 classpath 上（probe 编译三次
 // 验证：import/extends/override 均通过），先前「不在 classpath」的结论是缓存状态下的
