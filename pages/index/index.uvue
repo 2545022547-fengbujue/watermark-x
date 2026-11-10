@@ -65,11 +65,6 @@
 				<view v-if="focusRing" class="focus-ring" :style="'left:' + (focusX - 32) + 'px;top:' + (focusY - 32) + 'px'"></view>
 			</view>
 
-			<!-- 软件相机标识：和默认态的「系统相机」文字对称，一眼能分辨当前用哪个 -->
-			<view v-if="photo.length === 0 && camMode === 'inapp'" class="inapp-tag" :style="'top:' + hintTop + 'px'">
-				<text class="inapp-t">软件相机</text>
-			</view>
-
 			<!-- 取景方式切换：相机轮廓图标，实心表示正在用软件取景 -->
 			<view v-if="photo.length === 0" class="mode-btn" :style="'top:' + hintTop + 'px'" @click="toggleCamMode">
 				<view class="cam-icon" :class="{ on: camMode === 'inapp' }">
@@ -77,25 +72,19 @@
 				</view>
 			</view>
 
-			<!-- 顶部图标行（软件取景）：闪光/翻转/网格/水平/定时/音量，与右侧相机切换按钮同一行 -->
+			<!-- 顶部图标行（软件取景）：闪光/翻转/网格/定时。长按定时可自定义秒数 -->
 			<view v-if="photo.length === 0 && camMode === 'inapp'" class="icon-row" :style="'top:' + hintTop + 'px'">
-				<view class="icon-btn" hover-class="btn-hover" @click="cycleFlash">
-					<image class="icon-img" :style="'opacity:' + flashOpacity" src="/static/icons/zap.svg"></image>
+				<view class="icon-btn icon-first" hover-class="btn-hover" @click="cycleFlash">
+					<image class="icon-img" :style="iconStyle(flashOpacity)" src="/static/icons/zap.svg"></image>
 				</view>
 				<view class="icon-btn" hover-class="btn-hover" @click="switchCam">
-					<image class="icon-img" src="/static/icons/refresh-cw.svg"></image>
+					<image class="icon-img" :style="iconStyle(1)" src="/static/icons/refresh-cw.svg"></image>
 				</view>
 				<view class="icon-btn" hover-class="btn-hover" @click="toggleGrid">
-					<image class="icon-img" :style="'opacity:' + (gridOn ? 1 : 0.35)" src="/static/icons/grid.svg"></image>
+					<image class="icon-img" :style="iconStyle(gridOn ? 1 : 0.35)" src="/static/icons/grid.svg"></image>
 				</view>
-				<view class="icon-btn" hover-class="btn-hover" @click="toggleLevel">
-					<image class="icon-img" :style="'opacity:' + (levelOn ? 1 : 0.35)" src="/static/icons/level.svg"></image>
-				</view>
-				<view class="icon-btn" hover-class="btn-hover" @click="cycleTimer">
-					<image class="icon-img" :style="'opacity:' + (timerMode !== 'off' ? 1 : 0.35)" src="/static/icons/clock.svg"></image>
-				</view>
-				<view class="icon-btn" hover-class="btn-hover" @click="toggleVolKey">
-					<image class="icon-img" :style="'opacity:' + (volKeyOn ? 1 : 0.35)" src="/static/icons/volume-2.svg"></image>
+				<view class="icon-btn" hover-class="btn-hover" @click="cycleTimer" @longpress="onTimerLongPress">
+					<image class="icon-img" :style="iconStyle(timerMode !== 'off' ? 1 : 0.35)" src="/static/icons/clock.svg"></image>
 				</view>
 			</view>
 
@@ -838,10 +827,11 @@
 
 		// 记住用户有没有勾过「不再提醒」
 		tipDismissed.value = uni.getStorageSync('camTipDismissed') === '1'
-		// 辅助开关持久化（网格线/水平仪/音量键）
+		// 辅助开关持久化：网格线按钮保留；水平仪/音量键入口已从 UI 移除，
+		// 强制回默认关闭，避免残留缓存打开后无处可关
 		gridOn.value = uni.getStorageSync('camGrid') === '1'
-		levelOn.value = uni.getStorageSync('camLevel') === '1'
-		volKeyOn.value = uni.getStorageSync('camVolKey') === '1'
+		levelOn.value = false
+		volKeyOn.value = false
 
 		// 启动编排（拼多多式「缓存先行」）：先渲染上次缓存的地址与坐标，
 		// 首帧之后（相机 initdone 完成后）再静默刷新定位——定位是 AMap SDK
@@ -1006,6 +996,7 @@
 		camMode.value = camMode.value === 'system' ? 'inapp' : 'system'
 		setTimeout(() => measureStage(), 150)
 		applyVolKey()
+		toast(camMode.value === 'inapp' ? '软件相机：开' : '系统相机：开')
 	}
 
 	function onCamError(e: any): void {
@@ -1017,6 +1008,7 @@
 		// 前后摄的 maxZoom 不同，组件会重新 initdone；变焦倍数回到 1x
 		zoomVal.value = 1
 		pinchDist = 0
+		toast(facing.value === 'front' ? '前置摄像头' : '后置摄像头')
 	}
 
 	/** 顶部闪光图标亮度：关最暗、自动居中、开全亮（三态循环 auto -> on -> off） */
@@ -1026,11 +1018,27 @@
 		return 0.65
 	})
 
+	/** 顶部图标的样式：亮度表开关态，横握时图形跟着转（用户视野中保持正向） */
+	function iconStyle(opacity: number): string {
+		const base = 'opacity:' + opacity.toString() + ';'
+		if (uiRotate.value === 0) return base
+		return base + 'transform:rotate(' + uiRotate.value + 'deg);'
+	}
+
+	/** 操作提示：一行文案，1.5 秒自动消失 */
+	function toast(text: string): void {
+		uni.showToast({ title: text, icon: 'none', duration: 1500 })
+	}
+
 	function cycleFlash(): void {
 		if (flashMode.value === 'auto') flashMode.value = 'on'
 		else if (flashMode.value === 'on') flashMode.value = 'off'
 		else flashMode.value = 'auto'
 		logI('UI', '闪光灯切到 ' + flashMode.value)
+		let label = '自动'
+		if (flashMode.value === 'on') label = '开'
+		else if (flashMode.value === 'off') label = '关'
+		toast('闪光灯：' + label)
 	}
 
 	/**
@@ -1153,15 +1161,15 @@
 	const tiltDeg = ref(0)
 
 	const timerLabel = computed<string>(() => {
-		if (timerMode.value === '3') return '3s'
-		if (timerMode.value === '10') return '10s'
-		return '关'
+		if (timerMode.value === 'off') return '关'
+		return timerMode.value + 's'
 	})
 
 	function toggleGrid(): void {
 		gridOn.value = !gridOn.value
 		uni.setStorageSync('camGrid', gridOn.value ? '1' : '0')
 		logI('UI', '网格线 ' + (gridOn.value ? '开' : '关'))
+		toast('网格线：' + (gridOn.value ? '开' : '关'))
 	}
 
 	function toggleLevel(): void {
@@ -1175,6 +1183,28 @@
 		else if (timerMode.value === '3') timerMode.value = '10'
 		else timerMode.value = 'off'
 		logI('UI', '定时拍摄 ' + timerLabel.value)
+		toast('定时：' + timerLabel.value)
+	}
+
+	/** 长按定时图标：自定义倒计时秒数（1-60） */
+	function onTimerLongPress(): void {
+		uni.showModal({
+			title: '自定义定时',
+			editable: true,
+			placeholderText: '输入秒数（1-60，0 为关闭）',
+			success: (r) => {
+				if (!r.confirm) return
+				const raw = r.content != null ? r.content.trim() : ''
+				const n = parseInt(raw)
+				if (isNaN(n) || n < 0 || n > 60) {
+					toast('请输入 1-60 之间的秒数')
+					return
+				}
+				timerMode.value = n == 0 ? 'off' : n.toString()
+				logI('UI', '定时拍摄（自定义） ' + timerLabel.value)
+				toast('定时：' + timerLabel.value)
+			}
+		})
 	}
 
 	function startCountdown(sec: number): void {
@@ -1383,7 +1413,8 @@
 		}
 		// 软件取景 + 定时开：先倒计时再拍（系统相机有自己的定时，不用我们代劳）
 		if (timerMode.value !== 'off') {
-			startCountdown(timerMode.value === '3' ? 3 : 10)
+			const sec = parseInt(timerMode.value)
+			startCountdown(isNaN(sec) || sec <= 0 ? 3 : sec)
 			return
 		}
 		shootInApp()
@@ -1917,6 +1948,10 @@
 		align-items: center;
 		justify-content: center;
 		margin-right: 10px;
+	}
+	/* 闪光灯排在第一个，与后面的图标拉开一点距离（独立类：复合类会被编译器裁掉） */
+	.icon-first {
+		margin-right: 20px;
 	}
 	.icon-img {
 		width: 22px;
