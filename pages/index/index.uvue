@@ -115,7 +115,7 @@
 		<!-- 控制面板：点顶部把手可收起，腾出取景面积 -->
 		<view class="panel">
 			<view class="handle" @click="onHandleTap"
-				@touchstart="onHandleTouchStart" @touchend="onHandleTouchEnd">
+				@touchstart="onHandleTouchStart" @touchmove="onHandleTouchMove" @touchend="onHandleTouchEnd">
 				<view class="handle-bar"></view>
 			</view>
 			<view v-if="showPanel">
@@ -963,24 +963,41 @@
 		setTimeout(() => measureStage(), 120)
 	}
 
-	// 把手手势：下滑展开、上滑收起；滑动后不再触发 click，短距点按仍走点击切换
+	// 把手手势：下滑展开、上滑收起；滑动后不再触发 click，短距点按仍走点击切换。
+	// 坐标一律用 screenY（项目里双指变焦已验证可用）；touchend 的 changedTouches
+	// 在部分场景拿不到，另用 touchmove 记最后位置兜底，否则手势会「只有一半能用」。
 	let handleStartY = 0
+	let handleLastY = 0
 	let handleSwiped = false
+	const HANDLE_SWIPE_MIN = 24
+
 	function onHandleTouchStart(e: any): void {
-		const t = e.touches[0]
-		handleStartY = t != null ? t.clientY : 0
+		const ts = e.touches
+		if (ts == null || ts.length == 0) return
+		handleStartY = ts[0].screenY
+		handleLastY = handleStartY
 		handleSwiped = false
 	}
+
+	function onHandleTouchMove(e: any): void {
+		const ts = e.touches
+		if (ts == null || ts.length == 0) return
+		handleLastY = ts[0].screenY
+	}
+
 	function onHandleTouchEnd(e: any): void {
-		const t = e.changedTouches[0]
-		if (t == null) return
-		const dy = t.clientY - handleStartY
-		if (dy > 30 && !showPanel.value) {
+		let endY = handleLastY
+		const ct = e.changedTouches
+		if (ct != null && ct.length > 0) endY = ct[0].screenY
+		const dy = endY - handleStartY
+		if (dy >= HANDLE_SWIPE_MIN) {
+			// 下滑：展开
 			handleSwiped = true
-			togglePanel()
-		} else if (dy < -30 && showPanel.value) {
+			if (!showPanel.value) togglePanel()
+		} else if (dy <= -HANDLE_SWIPE_MIN) {
+			// 上滑：收起
 			handleSwiped = true
-			togglePanel()
+			if (showPanel.value) togglePanel()
 		}
 	}
 	function onHandleTap(): void {
@@ -2063,7 +2080,8 @@
 
 	/* 抽屉把手，点一下收起/展开设置 */
 	.handle {
-		height: 24px;
+		/* 触摸区做实一点：滑动手势要留够高度，太窄容易滑不中 */
+		height: 34px;
 		align-items: center;
 		justify-content: center;
 	}
