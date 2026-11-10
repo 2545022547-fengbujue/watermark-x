@@ -1,4 +1,7 @@
 {
 	"abis": ["arm64-v8a", "armeabi-v7a"],
-	"minSdkVersion": 21
+	"minSdkVersion": 21,
+	"dependencies": [
+		"androidx.exifinterface:exifinterface:1.3.6"
+	]
 }
