@@ -77,13 +77,8 @@
 				</view>
 			</view>
 
-			<!-- 运行日志入口：查看/导出/分享日志文件 -->
-			<view v-if="photo.length === 0" class="log-btn" :style="'top:' + hintTop + 'px'" @click="openLog">
-				<text class="log-btn-t">日志</text>
-			</view>
-
-			<!-- 顶部图标行（软件取景）：闪光/翻转/网格/水平/定时/音量，开关态用亮度区分 -->
-			<view v-if="photo.length === 0 && camMode === 'inapp'" class="icon-row" :style="'top:' + (hintTop + 34) + 'px'">
+			<!-- 顶部图标行（软件取景）：闪光/翻转/网格/水平/定时/音量，与右侧相机切换按钮同一行 -->
+			<view v-if="photo.length === 0 && camMode === 'inapp'" class="icon-row" :style="'top:' + hintTop + 'px'">
 				<view class="icon-btn" hover-class="btn-hover" @click="cycleFlash">
 					<image class="icon-img" :style="'opacity:' + flashOpacity" src="/static/icons/zap.svg"></image>
 				</view>
@@ -159,7 +154,7 @@
 						v-for="s in sizes"
 						:key="s.key"
 						class="seg-i"
-						:style="(s.on ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f') + (uiRotate === 0 ? '' : ';transform:rotate(' + uiRotate + 'deg);')"
+						:style="(s.on ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f') + (photo.length === 0 && uiRotate !== 0 ? ';transform:rotate(' + uiRotate + 'deg);' : '')"
 						@click="tapSize(s.key)"
 					>{{ s.label }}</text>
 				</view>
@@ -172,7 +167,9 @@
 		<view class="actions" :style="'padding-bottom:' + (bottomInset + 18) + 'px'">
 			<template v-if="photo.length === 0">
 				<view class="btn primary" hover-class="shutter-press" style="background-color:#ffffff" @click="shoot">
-					<text class="btn-t dark" :style="uiRotate === 0 ? '' : 'transform:rotate(' + uiRotate + 'deg);'">拍照</text>
+					<!-- 每个字单独旋转、排列方向不变：横握时用户视野里是竖排正立两字 -->
+					<text class="btn-t dark" :style="uiRotate === 0 ? '' : 'transform:rotate(' + uiRotate + 'deg);'">拍</text>
+					<text class="btn-t dark" :style="uiRotate === 0 ? 'margin-left:2px' : 'margin-left:2px;transform:rotate(' + uiRotate + 'deg);'">照</text>
 				</view>
 			</template>
 			<template v-else>
@@ -2172,7 +2169,8 @@
 	/* 软件相机标识 */
 	.inapp-tag {
 		position: absolute;
-		left: 12px;
+		/* 让开左侧图标行（6 个 40px 图标 + 间距 ≈ 300px） */
+		left: 328px;
 		padding: 6px 12px;
 		background-color: rgba(0, 0, 0, 0.45);
 		border-radius: 14px;
