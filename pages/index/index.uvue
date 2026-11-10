@@ -83,7 +83,7 @@
 			</view>
 
 			<!-- 顶部图标行（软件取景）：闪光/翻转/网格/水平/定时/音量，开关态用亮度区分 -->
-			<view v-if="photo.length === 0 && camMode === 'inapp'" class="icon-row" :style="'top:' + (hintTop + 44) + 'px'">
+			<view v-if="photo.length === 0 && camMode === 'inapp'" class="icon-row" :style="'top:' + (hintTop + 34) + 'px'">
 				<view class="icon-btn" hover-class="btn-hover" @click="cycleFlash">
 					<image class="icon-img" :style="'opacity:' + flashOpacity" src="/static/icons/zap.svg"></image>
 				</view>
@@ -118,7 +118,7 @@
 					</view>
 					<view class="wm-loc-box" :style="'margin-top:' + gapLoc + 'px'">
 						<text
-							v-for="(ln, i) in locLines"
+							v-for="(ln, i) in composeLocLines"
 							:key="i"
 							class="wm-loc"
 							:style="'font-size:' + fsLoc + 'px;width:' + (i === 0 ? locW : locW2) + 'px' + (i > 0 ? ';margin-top:' + locGap + 'px' : '')"
@@ -592,6 +592,30 @@
 		const caps: number[] = [
 			lineCapacity(locW.value, fsLoc.value),
 			lineCapacity(locW2.value, fsLoc.value)
+		]
+		return wrapAddress(s, caps, 3)
+	})
+
+	/**
+	 * 合成专用的地址断行：容量必须和「写进照片的字号」同基准（照片像素短边）。
+	 * 踩过的坑：换行用屏幕显示尺寸、字号用照片像素，两边容量小数不同，
+	 * 横照片和竖照片会在不同位置断行，同一套排版拍出来形状不一样。
+	 */
+	const pixelShortSide = computed<number>(() => {
+		const w = imgW.value
+		const h = imgH.value
+		if (w <= 0 || h <= 0) return 0
+		return w < h ? w : h
+	})
+	const composeLocLines = computed<string[]>(() => {
+		const s = location.value
+		if (s.length === 0) return ['　']
+		const ps = pixelShortSide.value
+		if (ps <= 0) return locLines.value
+		const m = wmMetrics(ps, scaleFactor.value)
+		const caps: number[] = [
+			lineCapacity(m.locW, m.loc),
+			lineCapacity(m.locW2, m.loc)
 		]
 		return wrapAddress(s, caps, 3)
 	})
@@ -1685,7 +1709,7 @@
 			dateFont: m.date,
 			weekText: weekText.value,
 			weekFont: m.week,
-			locLines: locLines.value,
+			locLines: composeLocLines.value,
 			locFont: m.loc,
 			barW: m.barW,
 			barH: m.barH,
@@ -1859,9 +1883,10 @@
 		bottom: 0;
 	}
 
-	/* 取景框上的水印 */
+	/* 取景框上的水印：只是取景参考，淡一点不压画面（成品水印不受影响） */
 	.wm-live {
 		position: absolute;
+		opacity: 0.5;
 	}
 
 	/* 右上角的取景方式切换：一个相机轮廓，实心=软件取景 */
