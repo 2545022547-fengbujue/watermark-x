@@ -1,5 +1,5 @@
 <template>
-	<view class="app" :style="appStyle">
+	<view class="app">
 		<!-- 取景区 -->
 		<view class="stage">
 			<!-- 默认不显示预览：留一个淡化的相机轮廓，用形状说明这里是拍照区 -->
@@ -85,6 +85,28 @@
 				<text class="log-btn-t">日志</text>
 			</view>
 
+			<!-- 顶部图标行（软件取景）：闪光/翻转/网格/水平/定时/音量，开关态用亮度区分 -->
+			<view v-if="photo.length === 0 && camMode === 'inapp'" class="icon-row" :style="'top:' + (hintTop + 44) + 'px'">
+				<view class="icon-btn" hover-class="btn-hover" @click="cycleFlash">
+					<image class="icon-img" :style="'opacity:' + flashOpacity" src="/static/icons/zap.svg"></image>
+				</view>
+				<view class="icon-btn" hover-class="btn-hover" @click="switchCam">
+					<image class="icon-img" src="/static/icons/refresh-cw.svg"></image>
+				</view>
+				<view class="icon-btn" hover-class="btn-hover" @click="toggleGrid">
+					<image class="icon-img" :style="'opacity:' + (gridOn ? 1 : 0.35)" src="/static/icons/grid.svg"></image>
+				</view>
+				<view class="icon-btn" hover-class="btn-hover" @click="toggleLevel">
+					<image class="icon-img" :style="'opacity:' + (levelOn ? 1 : 0.35)" src="/static/icons/level.svg"></image>
+				</view>
+				<view class="icon-btn" hover-class="btn-hover" @click="cycleTimer">
+					<image class="icon-img" :style="'opacity:' + (timerMode !== 'off' ? 1 : 0.35)" src="/static/icons/clock.svg"></image>
+				</view>
+				<view class="icon-btn" hover-class="btn-hover" @click="toggleVolKey">
+					<image class="icon-img" :style="'opacity:' + (volKeyOn ? 1 : 0.35)" src="/static/icons/volume-2.svg"></image>
+				</view>
+			</view>
+
 			<!-- 拍完之后：成品块，截图存相册就截这块 -->
 			<view v-if="photo.length > 0" id="shot" class="shot" :style="shotStyle">
 				<image class="shot-img" :src="photo" mode="scaleToFill"></image>
@@ -111,7 +133,8 @@
 
 		<!-- 控制面板：点顶部把手可收起，腾出取景面积 -->
 		<view class="panel">
-			<view class="handle" @click="togglePanel">
+			<view class="handle" @click="onHandleTap"
+				@touchstart="onHandleTouchStart" @touchend="onHandleTouchEnd">
 				<view class="handle-bar"></view>
 			</view>
 			<view v-if="showPanel">
@@ -139,44 +162,30 @@
 						v-for="s in sizes"
 						:key="s.key"
 						class="seg-i"
-						:style="s.on ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f'"
+						:style="(s.on ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f') + (uiRotate === 0 ? '' : ';transform:rotate(' + uiRotate + 'deg);')"
 						@click="tapSize(s.key)"
 					>{{ s.label }}</text>
 				</view>
 			</view>
 
-			<view class="row last">
-				<text class="k">辅助</text>
-				<text class="aux" :style="gridOn ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f'" @click="toggleGrid">网格·{{ gridOn ? '开' : '关' }}</text>
-				<text class="aux" :style="levelOn ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f'" @click="toggleLevel">水平·{{ levelOn ? '开' : '关' }}</text>
-				<text class="aux" :style="timerMode !== 'off' ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f'" @click="cycleTimer">定时·{{ timerLabel }}</text>
-				<text class="aux" :style="volKeyOn ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f'" @click="toggleVolKey">音量·{{ volKeyOn ? '开' : '关' }}</text>
-			</view>
-			</view>
 		</view>
+	</view>
 
 		<!-- 操作 -->
 		<view class="actions" :style="'padding-bottom:' + (bottomInset + 18) + 'px'">
 			<template v-if="photo.length === 0">
-				<view v-if="camMode === 'inapp'" class="btn ghost small" hover-class="btn-hover" @click="switchCam">
-					<text class="btn-t">{{ facing === 'back' ? '前置' : '后置' }}</text>
-				</view>
-				<!-- 闪光灯三态（仅软件取景）：auto/on/off 循环，camera 组件即时生效 -->
-				<view v-if="camMode === 'inapp'" class="btn ghost mid" hover-class="btn-hover" @click="cycleFlash">
-					<text class="btn-t sm">{{ flashLabel }}</text>
-				</view>
-				<view class="btn primary" hover-class="shutter-press" @click="shoot">
-					<text class="btn-t dark">拍照</text>
+				<view class="btn primary" hover-class="shutter-press" style="background-color:#ffffff" @click="shoot">
+					<text class="btn-t dark" :style="uiRotate === 0 ? '' : 'transform:rotate(' + uiRotate + 'deg);'">拍照</text>
 				</view>
 			</template>
 			<template v-else>
-				<view class="btn ghost" hover-class="btn-hover" @click="retake">
+				<view class="btn ghost" hover-class="btn-hover" style="border-width:1px;border-style:solid;border-color:#2a2a32;margin-right:10px" @click="retake">
 					<text class="btn-t">重拍</text>
 				</view>
-				<view class="btn ghost" hover-class="btn-hover" @click="rotatePhoto">
+				<view class="btn ghost" hover-class="btn-hover" style="border-width:1px;border-style:solid;border-color:#2a2a32;margin-right:10px" @click="rotatePhoto">
 					<text class="btn-t">旋转</text>
 				</view>
-				<view class="btn primary" hover-class="btn-hover" @click="save">
+				<view class="btn primary" hover-class="btn-hover" style="background-color:#ffffff" @click="save">
 					<text class="btn-t dark">{{ saving ? '保存中…' : '保存' }}</text>
 				</view>
 			</template>
@@ -622,7 +631,43 @@
 		return [Math.round(sw), Math.round(sh)]
 	})
 
-	const camBoxStyle = computed<string>(() => 'width:' + camBox.value[0] + 'px;height:' + camBox.value[1] + 'px;')
+	/**
+	 * 横握取景（小米相机同款行为）：布局完全不转（快门、模式栏、设置都在
+	 * 竖屏原位），只有取景预览层（camBox）整体旋转 90°——横握时预览画面
+	 * 旋转后铺满用户横向视野，不再是"竖屏里播横视频"的压扁观感。
+	 * 框内的网格线、水平仪、水印预览跟框一起转，文字自动变成视野正向；
+	 * 拍照链路（composeWatermark 按照片坐标系画水印）不受预览旋转影响。
+	 * 0=竖握不转；-90=顶朝右横握；+90=顶朝左横握。
+	 */
+	const uiRotate = ref(0)
+
+	const camBoxStyle = computed<string>(() => {
+		// 竖握铺满取景区；横握时尺寸互换 + 旋转（stage 有 overflow:hidden，
+		// 互换后旋转的视觉盒正好贴合取景区，左右不会被裁）
+		const sw = camBox.value[0]
+		const sh = camBox.value[1]
+		if (uiRotate.value === 0) return 'width:' + sw + 'px;height:' + sh + 'px;'
+		return 'width:' + sh + 'px;height:' + sw + 'px;transform:rotate(' + uiRotate.value + 'deg);'
+	})
+
+	const wmBoxStyle = computed<string>(() => {
+		// 成品回显：布局不转，横向照片显示块本身就是照片坐标系，
+		// 水印恒贴块左下角（与 composeWatermark 烧进照片的位置一致）
+		return 'left:' + padLeft.value + 'px;bottom:' + padBottom.value + 'px;'
+	})
+
+	const liveBoxStyle = computed<string>(() => {
+		// live 在旋转的 camBox 内部：位置按"横握视野左下"做框内角映射
+		if (uiRotate.value === 0) {
+			return 'left:' + livePad.value + 'px;bottom:' + livePadB.value + 'px;'
+		}
+		if (uiRotate.value === -90) {
+			// 顶朝右（框逆时针转）：视野左=框内上、视野下=框内左
+			return 'left:' + livePadB.value + 'px;top:' + livePad.value + 'px;'
+		}
+		// 顶朝左（框顺时针转）：视野左=框内下、视野下=框内右
+		return 'right:' + livePadB.value + 'px;bottom:' + livePad.value + 'px;'
+	})
 
 	/** 自定义导航栏后页面会顶到屏幕最上面，提示条要让开状态栏 */
 	const statusBarHeight = ref(0)
@@ -733,46 +778,6 @@
 	const liveBarW = computed<number>(() => Math.max(1, Math.round(liveTime.value * 0.072)))
 	const liveBarH = computed<number>(() => Math.round(liveTime.value * 1.084))
 
-	/**
-	 * 页面内容层旋转（小米相机 RotateLayout 同构）：系统方向锁定下横握时，
-	 * 竖屏容器内把内容层整体旋转 90°，用户看到完整横屏界面。
-	 * 0=竖握不转；-90=顶朝右横握（容器逆时针转，布局左上→视觉左下）；
-	 * +90=顶朝左横握（布局右下→视觉左下）。
-	 */
-	const uiRotate = ref(0)
-	const appW = ref(0)
-	const appH = ref(0)
-
-	const appStyle = computed<string>(() => {
-		if (uiRotate.value === 0 || appW.value <= 0) return ''
-		// 尺寸互换 + 旋转（transform-origin 默认中心），旋转后视觉铺满竖屏容器
-		return 'width:' + appH.value + 'px;height:' + appW.value + 'px;transform:rotate(' + uiRotate.value + 'deg);'
-	})
-
-	const wmBoxStyle = computed<string>(() => {
-		// 与小米相机同构：水印位置随内容层旋转做角映射，保证横握时水印在
-		// 用户视野（=横屏照片坐标系）的左下角，预览与成品所见即所得。
-		if (uiRotate.value === 0) {
-			return 'left:' + padLeft.value + 'px;bottom:' + padBottom.value + 'px;'
-		}
-		if (uiRotate.value === -90) {
-			// 顶朝右：布局左上角 = 视觉左下；距视觉左=布局顶距、距视觉下=布局左距
-			return 'left:' + padBottom.value + 'px;top:' + padLeft.value + 'px;'
-		}
-		// 顶朝左：布局右下角 = 视觉左下
-		return 'right:' + padBottom.value + 'px;bottom:' + padLeft.value + 'px;'
-	})
-
-	const liveBoxStyle = computed<string>(() => {
-		// 与 wmBoxStyle 同一套角映射（预览与成品所见即所得）
-		if (uiRotate.value === 0) {
-			return 'left:' + livePad.value + 'px;bottom:' + livePadB.value + 'px;'
-		}
-		if (uiRotate.value === -90) {
-			return 'left:' + livePadB.value + 'px;top:' + livePad.value + 'px;'
-		}
-		return 'right:' + livePadB.value + 'px;bottom:' + livePad.value + 'px;'
-	})
 	const barStyle = computed<string>(() =>
 		'width:' + barW.value + 'px;height:' + barH.value + 'px;margin-left:' + gapLine.value + 'px;margin-right:' + gapLine.value + 'px;'
 	)
@@ -810,11 +815,7 @@
 				// 缓存坏了就当没有，等待静默刷新
 			}
 		}
-		// 内容层旋转基准尺寸（竖屏 Activity 下恒为屏宽×屏高）
-		appW.value = win.windowWidth
-		appH.value = win.windowHeight
-
-		setTimeout(() => doLocate(true), 800)
+	setTimeout(() => doLocate(true), 800)
 		measureStage()
 		startTiltWatch()
 	})
@@ -823,13 +824,6 @@
 	// 原先写的是 uni.onWindowResize —— uni-app x 的 App 端没有这个函数（运行时报
 	// "uni.onWindowResize is not a function" 并让 onReady 中断），要用页面生命周期 onResize。
 	onResize(() => {
-		setTimeout(() => {
-			measureStage()
-			if (photo.value.length > 0) layoutShot()
-		}, 200)
-	})
-
-	watch(uiRotate, () => {
 		setTimeout(() => {
 			measureStage()
 			if (photo.value.length > 0) layoutShot()
@@ -858,7 +852,7 @@
 		// 1.3 倍迟滞，避免手抖时来回跳
 		if (!devLandscape.value && ax > ay * 1.3) devLandscape.value = true
 		else if (devLandscape.value && ay > ax * 1.3) devLandscape.value = false
-		// 内容层旋转角（小米 RotateLayout 同构）：横握按 ax 符号分左右，
+		// 预览层旋转角：横握按 ax 符号分左右，
 		// ax>0=顶朝右（rotate -90），ax<0=顶朝左（rotate +90），竖握归 0
 		let deg = 0
 		if (devLandscape.value) {
@@ -935,6 +929,34 @@
 		setTimeout(() => measureStage(), 120)
 	}
 
+	// 把手手势：下滑展开、上滑收起；滑动后不再触发 click，短距点按仍走点击切换
+	let handleStartY = 0
+	let handleSwiped = false
+	function onHandleTouchStart(e: any): void {
+		const t = e.touches[0]
+		handleStartY = t != null ? t.clientY : 0
+		handleSwiped = false
+	}
+	function onHandleTouchEnd(e: any): void {
+		const t = e.changedTouches[0]
+		if (t == null) return
+		const dy = t.clientY - handleStartY
+		if (dy > 30 && !showPanel.value) {
+			handleSwiped = true
+			togglePanel()
+		} else if (dy < -30 && showPanel.value) {
+			handleSwiped = true
+			togglePanel()
+		}
+	}
+	function onHandleTap(): void {
+		if (handleSwiped) {
+			handleSwiped = false
+			return
+		}
+		togglePanel()
+	}
+
 	/** 系统相机 / 软件取景 切换 */
 	function toggleCamMode(): void {
 		camMode.value = camMode.value === 'system' ? 'inapp' : 'system'
@@ -953,11 +975,11 @@
 		pinchDist = 0
 	}
 
-	/** 闪光灯三态循环：auto -> on -> off。flashMode 这个 ref 早就有且绑在 camera 上，这里只补 UI */
-	const flashLabel = computed<string>(() => {
-		if (flashMode.value === 'on') return '闪光·开'
-		if (flashMode.value === 'off') return '闪光·关'
-		return '闪光·自动'
+	/** 顶部闪光图标亮度：关最暗、自动居中、开全亮（三态循环 auto -> on -> off） */
+	const flashOpacity = computed<number>(() => {
+		if (flashMode.value === 'on') return 1
+		if (flashMode.value === 'off') return 0.35
+		return 0.65
 	})
 
 	function cycleFlash(): void {
@@ -1869,6 +1891,26 @@
 		padding: 8px 10px;
 		border-radius: 16px;
 		background-color: rgba(255, 255, 255, 0.08);
+	}
+
+	/* 顶部图标行：闪光/翻转/网格/水平/定时/音量，软件取景时显示 */
+	.icon-row {
+		position: absolute;
+		left: 12px;
+		flex-direction: row;
+	}
+	.icon-btn {
+		width: 40px;
+		height: 40px;
+		border-radius: 20px;
+		background-color: rgba(255, 255, 255, 0.08);
+		align-items: center;
+		justify-content: center;
+		margin-right: 10px;
+	}
+	.icon-img {
+		width: 22px;
+		height: 22px;
 	}
 
 	.log-btn-t {
