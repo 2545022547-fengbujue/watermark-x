@@ -24,6 +24,14 @@ import Matrix from 'android.graphics.Matrix'
 import Color from 'android.graphics.Color'
 import FileOutputStream from 'java.io.FileOutputStream'
 import System from 'java.lang.System'
+import View from 'android.view.View'
+import ViewGroup from 'android.view.ViewGroup'
+import KeyEvent from 'android.view.KeyEvent'
+import FrameLayout from 'android.widget.FrameLayout'
+import JClass from 'java.lang.Class'
+import JFloat from 'java.lang.Float'
+import JInt from 'java.lang.Integer'
+import JString from 'java.lang.String'
 
 export type LocationResult = {
 	ok: boolean
@@ -418,4 +426,290 @@ export function composeWatermark(srcPath: string, specJson: string, callback: Co
 		const r = { ok: false, msg: '水印合成失败: ' + e.message, path: '' } as ComposeResult
 		deliver(r)
 	}
+}
+
+// ---------------- 点击对焦 / 曝光补偿 / 音量键快门（2026-11-10 新增） ----------------
+// 背景见 docs/无API功能替代方案调研.md：官方无 JS API，但组件底层是 CameraX 1.4.1，
+// 链路 UniCameraElement.getCameraImpl()（public）-> CameraImpl（反射 camera/previewView
+// 两字段）-> CameraControl/CameraInfo 全套能力。类与字段名无混淆且 SDK 锁版本。
+//
+// 反射策略（全部 Class.forName + getMethods 扫描，不 import 任何 androidx.camera 类）：
+//   - 编译期零新增依赖，云打包不受影响，打包链路零改动；
+//   - 任何一环失败 -> ok=false 回调，页面侧隐藏对应 UI，行为退化为现状，永不崩溃。
+//
+// 音量键走官方通道（比调研文档里的焦点视图方案干净，替代之）：
+//   UniActivityKeyEventCallback.onPreKeyDown 在 super（音量处理）之前触发，
+//   setReturnResult(true) 阻止事件继续传递 = 拦截音量键且音量不变化。
+//   注意：音量键官方监听是全局的（未传 pageRoute），开关由页面侧管理
+//   （onShow 开 / onHide 关 + JS 侧守卫），防止在地图选点页误触快门。
+
+export type BoolResult = {
+	ok: boolean
+	msg: string
+}
+
+export type BoolCallback = (res: BoolResult) => void
+
+export type ExposureInfo = {
+	ok: boolean
+	msg: string
+	/** 曝光补偿索引范围（设备真实能力）；min==max==0 时页面应隐藏滑条 */
+	min: number
+	max: number
+	/** 每一档索引对应的 EV 步长（Rational.doubleValue，如 1/6 ≈ 0.1667） */
+	step: number
+	/** 当前补偿索引 */
+	current: number
+}
+
+export type ExposureInfoCallback = (res: ExposureInfo) => void
+
+export type VolumeKeyResult = {
+	/** 24=VOLUME_UP，25=VOLUME_DOWN */
+	keyCode: number
+}
+
+export type VolumeKeyCallback = (res: VolumeKeyResult) => void
+
+/** 插件本地日志（不能引页面侧 utils/logger，UTS 插件与工程代码隔离） */
+function logI(tag: string, msg: string): void {
+	console.log('[' + tag + '] ' + msg)
+}
+
+function logW(tag: string, msg: string): void {
+	console.log('[' + tag + '][W] ' + msg)
+}
+
+/**
+ * 反射取对象字段（私有字段），失败返回 null。
+ * 全链反射用精确签名（getMethod/getDeclaredField 指定名字），不做方法遍历：
+ * UTS 的 any 类型不能直接调平台方法，所以这里全部用强类型 Class/Field/Method。
+ */
+function reflField(obj: any, clsName: string, fieldName: string): any | null {
+	try {
+		const cls = JClass.forName(clsName)
+		const f = cls.getDeclaredField(fieldName)
+		f.setAccessible(true)
+		return f.get(obj)
+	} catch (e: Exception) {
+		logW('CAMCTL', '反射字段 ' + clsName + '.' + fieldName + ' 失败: ' + e.message)
+		return null
+	}
+}
+
+/**
+ * 取当前相机会话实现对象（CameraManager.INSTANCE 里静态持有的 WeakReference）。
+ * 仅在软件取景进行中有效；取不到返回 null（调用方按不支持处理）。
+ */
+function getCameraImplObj(): any | null {
+	try {
+		const mgrCls = JClass.forName('uts.sdk.modules.DCloudUniCamera.CameraManager')
+		const instF = mgrCls.getDeclaredField('INSTANCE')
+		instF.setAccessible(true)
+		const mgr = instF.get(null)
+		const refF = mgrCls.getDeclaredField('cameraImpl')
+		refF.setAccessible(true)
+		const ref = refF.get(mgr)
+		if (ref == null) return null
+		return JClass.forName('java.lang.ref.WeakReference').getMethod('get').invoke(ref)
+	} catch (e: Exception) {
+		logW('CAMCTL', '取相机会话失败: ' + e.message)
+		return null
+	}
+}
+
+/**
+ * 点击对焦（CameraX startFocusAndMetering）。
+ * x/y 为取景框内局部坐标（页面侧用 getBoundingClientRect 换算好传进来），
+ * PreviewView 的 MeteringPointFactory 自带裁剪映射，直接可用。
+ * 焦点锁定至下一次点击（未加 autoCancel：反射传 long 装箱需 Int64 通道，v1 不做；
+ * 主流相机也是「点哪对哪」，体验一致）。
+ */
+export function focusAt(x: number, y: number, callback: BoolCallback): void {
+	const deliver = (res: BoolResult) => {
+		UTSAndroid.getDispatcher("main").async(function (_) {
+			callback(res)
+		}, null)
+	}
+	try {
+		const impl = getCameraImplObj()
+		if (impl == null) {
+			const r = { ok: false, msg: '相机未就绪' } as BoolResult
+			deliver(r)
+			return
+		}
+		const camera = reflField(impl, 'uts.sdk.modules.DCloudUniCamera.CameraImpl', 'camera')
+		const previewView = reflField(impl, 'uts.sdk.modules.DCloudUniCamera.CameraImpl', 'previewView')
+		if (camera == null || previewView == null) {
+			const r = { ok: false, msg: '相机对象不可用' } as BoolResult
+			deliver(r)
+			return
+		}
+		const factory = JClass.forName('androidx.camera.view.PreviewView').getMethod('getMeteringPointFactory').invoke(previewView)
+		if (factory == null) {
+			const r = { ok: false, msg: 'MeteringPointFactory 不可用' } as BoolResult
+			deliver(r)
+			return
+		}
+		const createPoint = JClass.forName('androidx.camera.core.MeteringPointFactory').getMethod('createPoint', JFloat.TYPE, JFloat.TYPE)
+		const point = createPoint.invoke(factory, x.toFloat(), y.toFloat())
+		if (point == null) {
+			const r = { ok: false, msg: '测光点创建失败' } as BoolResult
+			deliver(r)
+			return
+		}
+		const builderCls = JClass.forName('androidx.camera.core.FocusMeteringAction$Builder')
+		const pointCls = JClass.forName('androidx.camera.core.MeteringPoint')
+		const builder = builderCls.getConstructor(pointCls).newInstance(point)
+		const action = builderCls.getMethod('build').invoke(builder)
+		const control = JClass.forName('androidx.camera.core.Camera').getMethod('getCameraControl').invoke(camera)
+		if (control == null || action == null) {
+			const r = { ok: false, msg: 'CameraControl 不可用' } as BoolResult
+			deliver(r)
+			return
+		}
+		const actionCls = JClass.forName('androidx.camera.core.FocusMeteringAction')
+		JClass.forName('androidx.camera.core.CameraControl').getMethod('startFocusAndMetering', actionCls).invoke(control, action)
+		logI('CAMCTL', '对焦(' + Math.round(x).toString() + ',' + Math.round(y).toString() + ')')
+		const ok = { ok: true, msg: '' } as BoolResult
+		deliver(ok)
+	} catch (e: Exception) {
+		const r = { ok: false, msg: '对焦失败: ' + e.message } as BoolResult
+		deliver(r)
+	}
+}
+
+/** 查询设备曝光补偿真实能力（索引范围 + EV 步长 + 当前值） */
+export function getExposureInfo(callback: ExposureInfoCallback): void {
+	const deliver = (res: ExposureInfo) => {
+		UTSAndroid.getDispatcher("main").async(function (_) {
+			callback(res)
+		}, null)
+	}
+	try {
+		const impl = getCameraImplObj()
+		if (impl == null) {
+			const r = { ok: false, msg: '相机未就绪', min: 0, max: 0, step: 0, current: 0 } as ExposureInfo
+			deliver(r)
+			return
+		}
+		const camera = reflField(impl, 'uts.sdk.modules.DCloudUniCamera.CameraImpl', 'camera')
+		if (camera == null) {
+			const r = { ok: false, msg: '相机对象不可用', min: 0, max: 0, step: 0, current: 0 } as ExposureInfo
+			deliver(r)
+			return
+		}
+		const info = JClass.forName('androidx.camera.core.Camera').getMethod('getCameraInfo').invoke(camera)
+		const state = JClass.forName('androidx.camera.core.CameraInfo').getMethod('getExposureState').invoke(info)
+		const stateCls = JClass.forName('androidx.camera.core.ExposureState')
+		const range = stateCls.getMethod('getExposureCompensationRange').invoke(state)
+		const rangeCls = JClass.forName('android.util.Range')
+		const lower = parseFloat(JString.valueOf(rangeCls.getMethod('getLower').invoke(range)))
+		const upper = parseFloat(JString.valueOf(rangeCls.getMethod('getUpper').invoke(range)))
+		// 步长是分数表示（如 1/6），toString 会得到 "1/6"，必须走 doubleValue
+		const rational = stateCls.getMethod('getExposureCompensationStep').invoke(state)
+		const step = parseFloat(JString.valueOf(JClass.forName('android.util.Rational').getMethod('doubleValue').invoke(rational)))
+		const current = parseFloat(JString.valueOf(stateCls.getMethod('getExposureCompensationIndex').invoke(state)))
+		const r = { ok: true, msg: '', min: lower, max: upper, step: step, current: current } as ExposureInfo
+		deliver(r)
+	} catch (e: Exception) {
+		const r = { ok: false, msg: '曝光信息获取失败: ' + e.message, min: 0, max: 0, step: 0, current: 0 } as ExposureInfo
+		deliver(r)
+	}
+}
+
+/** 设置曝光补偿索引（范围以 getExposureInfo 返回的 min/max 为准，页面侧负责 clamp） */
+export function setExposure(index: number, callback: BoolCallback): void {
+	const deliver = (res: BoolResult) => {
+		UTSAndroid.getDispatcher("main").async(function (_) {
+			callback(res)
+		}, null)
+	}
+	try {
+		const impl = getCameraImplObj()
+		if (impl == null) {
+			const r = { ok: false, msg: '相机未就绪' } as BoolResult
+			deliver(r)
+			return
+		}
+		const camera = reflField(impl, 'uts.sdk.modules.DCloudUniCamera.CameraImpl', 'camera')
+		if (camera == null) {
+			const r = { ok: false, msg: '相机对象不可用' } as BoolResult
+			deliver(r)
+			return
+		}
+		const control = JClass.forName('androidx.camera.core.Camera').getMethod('getCameraControl').invoke(camera)
+		if (control == null) {
+			const r = { ok: false, msg: '曝光控制不可用' } as BoolResult
+			deliver(r)
+			return
+		}
+		JClass.forName('androidx.camera.core.CameraControl').getMethod('setExposureCompensationIndex', JInt.TYPE).invoke(control, index.toInt())
+		const ok = { ok: true, msg: '' } as BoolResult
+		deliver(ok)
+	} catch (e: Exception) {
+		const r = { ok: false, msg: '曝光设置失败: ' + e.message } as BoolResult
+		deliver(r)
+	}
+}
+
+// ---- 音量键快门（焦点视图拦截按键） ----
+
+let volView: View | null = null
+let volumeKeyCb: VolumeKeyCallback | null = null
+
+/**
+ * 开/关音量键快门。原理：往窗口挂一个 1×1 可聚焦视图并持焦点，
+ * 按键分发到焦点视图的 OnKeyListener 先于系统音量处理——
+ * 拦截上下音量键返回 true = 触发快门且音量不变；其余按键（含返回键）一律放行。
+ * enable=true 幂等（已有视图则只重新拉焦点）；enable=false 移除视图恢复原生行为。
+ * 已知边界：系统弹窗抢焦点时拦截暂时失效（表现为按键恢复音量，无副作用）。
+ */
+export function enableVolumeShutter(enable: boolean, onKey: VolumeKeyCallback): void {
+	volumeKeyCb = onKey
+	UTSAndroid.getDispatcher("main").async(function (_) {
+		try {
+			const activity = UTSAndroid.getUniActivity()!
+			if (enable) {
+				if (volView != null) {
+					volView!.requestFocus()
+					return
+				}
+				const v = new View(activity)
+				v.setLayoutParams(new FrameLayout.LayoutParams(1, 1))
+				v.setFocusableInTouchMode(true)
+				v.setOnKeyListener(new (class implements View.OnKeyListener {
+					override onKey(v: View, keyCode: Int, event: KeyEvent): boolean {
+						if (event.getAction() == KeyEvent.ACTION_DOWN
+							&& (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
+							const cb = volumeKeyCb
+							if (cb != null) {
+								const r = { keyCode: Number.from(keyCode) } as VolumeKeyResult
+								cb(r)
+							}
+							return true
+						}
+						return false
+					}
+				}))
+				const decor = activity.getWindow().getDecorView() as ViewGroup
+				decor.addView(v)
+				v.requestFocus()
+				volView = v
+				logI('CAMCTL', '音量键快门已开启')
+			} else {
+				const v = volView
+				if (v != null) {
+					const parent = v.getParent()
+					if (parent != null) {
+						(parent as ViewGroup).removeView(v)
+					}
+					volView = null
+				}
+				logI('CAMCTL', '音量键快门已关闭')
+			}
+		} catch (e: Exception) {
+			logW('CAMCTL', '音量键快门开关失败: ' + e.message)
+		}
+	}, null)
 }

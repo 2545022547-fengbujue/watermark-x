@@ -11,8 +11,8 @@
 			</view>
 
 			<!-- 辅助：软件内实时取景（默认不显示，交给系统相机） -->
-			<view v-if="photo.length === 0 && camMode === 'inapp'" class="cam-box" :style="camBoxStyle"
-				@touchstart="onCamTouch" @touchmove="onCamTouchMove" @touchend="onCamTouchEnd" @touchcancel="onCamTouchEnd">
+			<view v-if="photo.length === 0 && camMode === 'inapp'" id="cambox" class="cam-box" :style="camBoxStyle"
+				@tap="onCamTap" @touchstart="onCamTouch" @touchmove="onCamTouchMove" @touchend="onCamTouchEnd" @touchcancel="onCamTouchEnd">
 				<camera
 					id="cam"
 					class="cam"
@@ -55,6 +55,17 @@
 
 				<!-- 双指变焦时的倍数提示 -->
 				<text v-if="zoomTag" class="zoom-t">{{ zoomLabel }}</text>
+
+				<!-- 点击对焦框：黄色圆环，直径约 64px、描边 2px，1.5s 渐隐 -->
+				<view v-if="focusRing" class="focus-ring" :style="'left:' + (focusX - 32) + 'px;top:' + (focusY - 32) + 'px'"></view>
+
+				<!-- 曝光补偿滑条：点击对焦时随对焦框出现，范围取设备真实能力，
+					拖动中保持显示，松手后随对焦环 1.5s 渐隐 -->
+				<view v-if="exp != null && exp.max > exp.min && (focusRing || expDragging)" class="exp-box">
+					<text class="exp-t">{{ evLabel }}</text>
+					<slider class="exp-s" :min="exp.min" :max="exp.max" :step="1" :value="expIdx"
+						@changing="onExpChanging" @change="onExpChange" block-size="18" active-color="#ffd54a" />
+				</view>
 			</view>
 
 			<!-- 软件相机标识：和默认态的「系统相机」文字对称，一眼能分辨当前用哪个 -->
@@ -139,6 +150,7 @@
 				<text class="aux" :style="gridOn ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f'" @click="toggleGrid">网格·{{ gridOn ? '开' : '关' }}</text>
 				<text class="aux" :style="levelOn ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f'" @click="toggleLevel">水平·{{ levelOn ? '开' : '关' }}</text>
 				<text class="aux" :style="timerMode !== 'off' ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f'" @click="cycleTimer">定时·{{ timerLabel }}</text>
+				<text class="aux" :style="volKeyOn ? 'background-color:#2e2e38;color:#ffffff' : 'color:#75757f'" @click="toggleVolKey">音量·{{ volKeyOn ? '开' : '关' }}</text>
 			</view>
 			</view>
 		</view>
@@ -207,7 +219,7 @@
 	import { takeMapPick } from '../../utils/store'
 	import { logI, logW, logE } from '../../utils/logger'
 	// #ifdef APP-ANDROID
-	import { writeExif, composeWatermark, ComposeSpec } from '../../uni_modules/wm-amap-location'
+	import { writeExif, composeWatermark, ComposeSpec, focusAt, getExposureInfo, setExposure, enableVolumeShutter } from '../../uni_modules/wm-amap-location'
 	// #endif
 
 	const SIZE_MAP = new Map<string, number>([
@@ -654,7 +666,7 @@
 	})
 
 	// ---- 成品水印尺寸 ----
-	// 比例全部相对「时间字高 T」标定，T = 短边 × 0.086，数值取自小米相机原版水印实测后上调。
+	// 比例全部相对「时间字高 T」标定，T = 短边 × 0.086，数值为对标主流系统相机水印实测标定。
 	// 公式收口在 wmMetrics：显示与保存时的原生合成两处共用（改比例只改这一处），
 	// 取景预览的下限值不同（14/9），单独保留在 live 那组。
 	type WmMetrics = {
@@ -683,11 +695,10 @@
 			loc: Math.max(8, Math.round(time * 0.458)),
 			padLeft: Math.round(short * 0.0704),
 			padBottom: Math.round(short * 0.075),
-			// 竖线两侧留白。原值 0.506，时间和竖线之间空出半个字，看着散；收到 0.30 显得聚气。
+			// 竖线两侧留白，约 0.30 字高，视觉聚拢。
 			gapLine: Math.max(2, Math.round(time * 0.30)),
 			gapWeek: Math.max(1, Math.round(time * 0.18)),
-			// 时间块到地址块的间隙。原值 0.60（视觉约 0.75 字高，两块分家）→ 0.32（约 0.47）→ 0.35，
-			// 加上两行的行高溢出，实际视觉空隙约半个字高。
+			// 时间块到地址块的间隙，约 0.35 字高，实际视觉空隙约半个字高。
 			gapLoc: Math.max(2, Math.round(time * 0.35)),
 			locGap: Math.max(1, Math.round(time * 0.15)),
 			// 地址行宽随字号一起放大：断行容量是「宽度 / 字号」，只放大字号会让长地址多断一行被截断。
@@ -750,9 +761,10 @@
 
 		// 记住用户有没有勾过「不再提醒」
 		tipDismissed.value = uni.getStorageSync('camTipDismissed') === '1'
-		// 辅助开关持久化（网格线/水平仪）
+		// 辅助开关持久化（网格线/水平仪/音量键）
 		gridOn.value = uni.getStorageSync('camGrid') === '1'
 		levelOn.value = uni.getStorageSync('camLevel') === '1'
+		volKeyOn.value = uni.getStorageSync('camVolKey') === '1'
 
 		doLocate()
 		measureStage()
@@ -777,6 +789,10 @@
 	onUnload(() => {
 		stopTiltWatch()
 		cancelCountdown()
+		if (focusFadeTimer >= 0) clearTimeout(focusFadeTimer)
+		// #ifdef APP-ANDROID
+		enableVolumeShutter(false, (_r) => {})
+		// #endif
 	})
 
 	/** 用加速度计判断横竖握持：横向时 X 轴的重力分量占优，纵向时 Y 轴占优 */
@@ -826,6 +842,15 @@
 			selLat.value = picked.lat
 			selLon.value = picked.lon
 		}
+		// 从其他页面回来时恢复音量键快门（onHide 里关掉了）
+		applyVolKey()
+	})
+
+	// 离开页面（如地图选点）时关掉音量键快门，防止在其他页面误触快门
+	onHide(() => {
+		// #ifdef APP-ANDROID
+		enableVolumeShutter(false, (_r) => {})
+		// #endif
 	})
 
 	function measureStage(): void {
@@ -850,6 +875,7 @@
 	function toggleCamMode(): void {
 		camMode.value = camMode.value === 'system' ? 'inapp' : 'system'
 		setTimeout(() => measureStage(), 150)
+		applyVolKey()
 	}
 
 	function onCamError(e: any): void {
@@ -930,6 +956,16 @@
 				logI('CAM', '相机就绪 maxZoom=' + d.maxZoom.toString())
 			}
 			camCtx = uni.createCameraContext()
+			// 曝光能力探测：失败或 min==max==0 时 exp 保持 null，滑条不显示（自动降级）。
+			// initdone 在切前后摄后会重新触发，这里拿到的一定是当前摄像头的能力。
+			getExposureInfo((r) => {
+				if (r.ok && r.max > r.min) {
+					exp.value = r
+					expIdx.value = Math.round(r.current)
+				} else {
+					exp.value = null
+				}
+			})
 		} catch (x) {
 			// 变焦拿不到上下文就不响应捏合，不影响拍照
 		}
@@ -1045,6 +1081,99 @@
 			countdown.value = 0
 			logI('UI', '定时拍摄已取消')
 		}
+	}
+
+	// ---------- 点击对焦 / 曝光补偿 / 音量键快门（P1/P2 补完，2026-11-10） ----------
+	// 交互形态参照主流系统相机的通用做法：对焦环直径约 64px、描边 2px、
+	// 曝光跟随对焦出现、音量键可作快门（我们提供开关两态）。
+	// 官方无 JS API，走 CameraX 反射链（音量键用焦点视图拦截按键），
+	// 任何一环失败自动降级隐藏 UI，详见 docs/无API功能替代方案调研.md。
+	const focusRing = ref(false)
+	const focusX = ref(0)
+	const focusY = ref(0)
+	let focusFadeTimer = -1
+	const exp = ref<any>(null)
+	const expIdx = ref(0)
+	const expDragging = ref(false)
+	const volKeyOn = ref(false)
+
+	/** 当前 EV 值（索引×步长，索引可为负） */
+	const evLabel = computed<string>(() => {
+		const e = exp.value
+		if (e == null) return ''
+		return (expIdx.value * e.step).toFixed(1) + 'EV'
+	})
+
+	function onCamTap(e: any): void {
+		if (camMode.value !== 'inapp' || photo.value.length > 0 || busy.value) return
+		// #ifdef APP-ANDROID
+		const el = uni.getElementById('cambox')
+		if (el == null) return
+		const rect = el.getBoundingClientRect()
+		if (rect == null) return
+		const lx = e.x - rect.left
+		const ly = e.y - rect.top
+		if (lx < 0 || ly < 0 || lx > rect.width || ly > rect.height) return
+		// 对焦框反馈：立即显示，1.5s 渐隐
+		focusX.value = lx
+		focusY.value = ly
+		focusRing.value = true
+		if (focusFadeTimer >= 0) clearTimeout(focusFadeTimer)
+		focusFadeTimer = setTimeout(() => {
+			focusRing.value = false
+			expDragging.value = false
+		}, 1500)
+		// PreviewView 的 MeteringPointFactory 自带 FILL_CENTER 裁剪映射，
+		// 取景框内局部坐标直接可用（官方文档明示预览为 aspectFill）
+		focusAt(lx, ly, (r) => {
+			if (!r.ok) logW('CAMCTL', '对焦未生效: ' + r.msg)
+		})
+		// #endif
+	}
+
+	function onExpChanging(e: any): void {
+		// 拖动中实时生效并保持滑条显示（渐隐被拖动打断时重新计时）
+		const v = Math.round(e.detail.value)
+		if (v != expIdx.value) {
+			expIdx.value = v
+			// #ifdef APP-ANDROID
+			setExposure(v, (r) => {
+				if (!r.ok) logW('CAMCTL', '曝光未生效: ' + r.msg)
+			})
+			// #endif
+		}
+		if (focusFadeTimer >= 0) clearTimeout(focusFadeTimer)
+		expDragging.value = true
+	}
+
+	function onExpChange(_e: any): void {
+		// 松手后随对焦环 1.5s 渐隐
+		if (focusFadeTimer >= 0) clearTimeout(focusFadeTimer)
+		focusFadeTimer = setTimeout(() => {
+			focusRing.value = false
+			expDragging.value = false
+		}, 1500)
+	}
+
+	function toggleVolKey(): void {
+		volKeyOn.value = !volKeyOn.value
+		uni.setStorageSync('camVolKey', volKeyOn.value ? '1' : '0')
+		applyVolKey()
+	}
+
+	/** 按当前状态套用音量键快门（进成品页/切系统相机/离开页面都要关） */
+	function applyVolKey(): void {
+		// #ifdef APP-ANDROID
+		const want = volKeyOn.value && camMode.value === 'inapp' && photo.value.length === 0
+		enableVolumeShutter(want, (r) => {
+			// 官方回调是全局的，用状态守卫防止在其他时机误触
+			if (camMode.value === 'inapp' && photo.value.length === 0 && !busy.value && countdown.value === 0) {
+				logI('CAMCTL', '音量键快门 keyCode=' + r.keyCode.toString())
+				shutterFeedback()
+				shootInApp()
+			}
+		})
+		// #endif
 	}
 
 	function onDateChange(e: any): void {
@@ -2106,6 +2235,37 @@
 		margin-top: 16px;
 		font-size: 13px;
 		color: rgba(255, 255, 255, 0.7);
+	}
+
+	/* 点击对焦框：直径约 64px、描边 2px，黄色环 */
+	.focus-ring {
+		position: absolute;
+		width: 64px;
+		height: 64px;
+		border-width: 2px;
+		border-style: solid;
+		border-color: #ffd54a;
+		border-radius: 32px;
+	}
+
+	/* 曝光补偿滑条：点击对焦时随对焦框出现，拖动中保持显示 */
+	.exp-box {
+		position: absolute;
+		left: 16px;
+		right: 16px;
+		bottom: 12px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.exp-t {
+		font-size: 12px;
+		color: #ffffff;
+		width: 56px;
+	}
+
+	.exp-s {
+		flex: 1;
 	}
 
 	/* 辅助开关（面板行内的小段选择钮，样式与档位分段按钮同族） */

@@ -93,6 +93,12 @@ requestFocus，其 OnKeyListener 拦截 KEYCODE_VOLUME_UP/DOWN 返回 true，
 
 **实现方案**（`enableVolumeShutter(enable, callback)`，纯 View 机制零反射）：
 
+> 2026-11-10 补充：实施时先试过更优雅的官方通道（`UTSAndroid.onActivityCallback` +
+> `UniActivityKeyEventCallback.onPreKeyDown` + `returnResult` 拦截），但回调基类在
+> app-runtime-release.aar 里，不在 UTS 插件编译 classpath（老坑：插件 classpath 只认
+> 插件 libs 目录），要用就得临时注入 60MB 的 aar——成本不成比例，弃用。
+> 焦点视图方案只用 android.view 公开类（永远在 classpath），实现如下。
+
 1. 插件里 `UTSAndroid.getUniActivity()` → `getWindow().getDecorView()` →
    addView 一个 0×0、focusableInTouchMode 的 View → `requestFocus()`；
    `setOnKeyListener`：ACTION_DOWN 且 keyCode 为 VOLUME_UP/VOLUME_DOWN 时
