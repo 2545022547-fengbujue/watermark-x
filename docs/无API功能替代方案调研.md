@@ -104,6 +104,15 @@ requestFocus，其 OnKeyListener 拦截 KEYCODE_VOLUME_UP/DOWN 返回 true，
 > ① 官方示例的子类必须显式 `constructor(){super()}`，`event` 参数是 `KeyEvent | null`；
 > ② `setReturnResult` 对 r8 处理过的框架类 Kotlin 静态解析失败（javap 实证方法存在），
 > 用一行反射调用绕过。
+>
+> **② 的机理级根因（kotlinc 最小复现 + 对照实验定案）**：app-runtime-release.aar 经
+> DCloud 构建流程 r8 处理后，`UniActivityParams` 的 Kotlin @Metadata（mv=2.2.0）与
+> class 方法表不一致——Kotlin 编译器按 metadata 解析成员，**该类全部自定义方法
+> （getPageRoute/setResult/setReturnResult…）在 Kotlin 视角都不存在**（对照实验：
+> 三个方法分别调用，kotlinc 对着 aar 单独编译全部 unresolved）；javap 按方法表看
+> 所以「实测存在」。这是上游 aar 构建产物缺陷，非环境/代码问题。绕过方式：对该类
+> 成员的调用一律走反射（运行时走真实方法表）；同 aar 的 UniActivityKeyEventCallback
+> metadata 完整，extends/override 不受影响。
 
 1. 插件里 `UTSAndroid.getUniActivity()` → `getWindow().getDecorView()` →
    addView 一个 0×0、focusableInTouchMode 的 View → `requestFocus()`；
