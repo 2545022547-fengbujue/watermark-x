@@ -668,9 +668,11 @@ class VolumeKeyEventCallbackImpl extends UniActivityKeyEventCallback {
 	/** onPreKeyDown 在 super（音量处理）之前触发，returnResult=true 即拦截且音量不变 */
 	override onPreKeyDown(params: UniActivityParams, keyCode: Int, event: KeyEvent | null): void {
 		if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-			// 直接调用（不走反射）：本地 SDK/libs 的 aar 副本存在 Kotlin 元数据缺陷
-			// （kotlinc 静态解析失败），但云端编译链的依赖版本可能正常，实测验证
-			params.setReturnResult(true)
+			// setReturnResult 走反射：该框架类被 r8 处理过，Kotlin 静态解析其成员失败
+			// （方法实测存在，javap 可见），反射调用绕开解析问题
+			JClass.forName('io.dcloud.uniappxv.runtime.UniActivityParams')
+				.getMethod('setReturnResult', JClass.forName('java.lang.Object'))
+				.invoke(params, true)
 			const cb = volumeKeyCb
 			if (cb != null) {
 				const r = { keyCode: Number.from(keyCode) } as VolumeKeyResult
