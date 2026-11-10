@@ -155,8 +155,8 @@
 		<!-- 操作 -->
 		<view class="actions" :style="'padding-bottom:' + (bottomInset + 18) + 'px'">
 			<template v-if="photo.length === 0">
-				<view class="btn primary" hover-class="shutter-press" style="background-color:#ffffff" @click="shoot">
-					<!-- 每个字单独旋转、排列方向不变：横握时用户视野里是竖排正立两字 -->
+				<view class="btn primary" hover-class="shutter-press" style="background-color:#ffffff;flex-direction:row" @click="shoot">
+					<!-- 每个字单独旋转、排列方向不变：横握时用户视野里是竖排正立两字；竖握时仍是横排「拍照」 -->
 					<text class="btn-t dark" :style="uiRotate === 0 ? '' : 'transform:rotate(' + uiRotate + 'deg);'">拍</text>
 					<text class="btn-t dark" :style="uiRotate === 0 ? 'margin-left:2px' : 'margin-left:2px;transform:rotate(' + uiRotate + 'deg);'">照</text>
 				</view>
@@ -990,12 +990,11 @@
 		const ct = e.changedTouches
 		if (ct != null && ct.length > 0) endY = ct[0].screenY
 		const dy = endY - handleStartY
-		if (dy >= HANDLE_SWIPE_MIN) {
-			// 下滑：展开
+		// 底部抽屉的常规交互：上滑拉起展开、下滑推回收起
+		if (dy <= -HANDLE_SWIPE_MIN) {
 			handleSwiped = true
 			if (!showPanel.value) togglePanel()
-		} else if (dy <= -HANDLE_SWIPE_MIN) {
-			// 上滑：收起
+		} else if (dy >= HANDLE_SWIPE_MIN) {
 			handleSwiped = true
 			if (showPanel.value) togglePanel()
 		}
