@@ -15,6 +15,15 @@ import AMapLocationClientOption from 'com.amap.api.location.AMapLocationClientOp
 import AMapLocation from 'com.amap.api.location.AMapLocation'
 import AMapLocationListener from 'com.amap.api.location.AMapLocationListener'
 import ExifInterface from 'androidx.exifinterface.media.ExifInterface'
+import BitmapFactory from 'android.graphics.BitmapFactory'
+import Bitmap from 'android.graphics.Bitmap'
+import Canvas from 'android.graphics.Canvas'
+import Paint from 'android.graphics.Paint'
+import RectF from 'android.graphics.RectF'
+import Matrix from 'android.graphics.Matrix'
+import Color from 'android.graphics.Color'
+import FileOutputStream from 'java.io.FileOutputStream'
+import System from 'java.lang.System'
 
 export type LocationResult = {
 	ok: boolean
@@ -218,6 +227,195 @@ export function writeExif(filePath: string, timeOriginal: string, lat: number, l
 		deliver(ok)
 	} catch (e: Exception) {
 		const r = { ok: false, msg: 'EXIF 写入失败: ' + e.message } as ExifResult
+		deliver(r)
+	}
+}
+
+// ---------------- 原生水印合成（2026-11-10 新增，逆向文档 9.0「进阶」档） ----------------
+// 痛根：save() 对屏幕上的成品块 takeSnapshot，4000x3000 的照片被缩到屏幕尺寸再截，
+// 像素损失 90%+。本函数把水印直接画进原图分辨率的 Bitmap，一次 JPEG 编码，画质不再缩水。
+//
+// 布局契约（必须与页面 uvue 的 CSS 布局一致，改页面水印比例时两边同步改）：
+//   - 页面把所有尺寸按「原图像素短边」用同一套公式算好、JSON.stringify 后传入（断行容量
+//     是宽/字号之比，与缩放无关，断行结果与预览天然一致；断行决策留在 JS 侧的 wrapAddress）；
+//   - spec 走 JSON 字符串而不是对象参数：手写注册桥对「JS 对象 -> UTS 类型」的转换
+//     未经验证（writeExif 只传过原始类型），字符串过桥是被实测验证过的通道，
+//     原生侧用官方 JSON.parse<ComposeSpec> 还原，链路上没有未验证的环节；
+//   - 原生只负责：解码 -> EXIF 方向扶正 -> 画（左下锚点）-> 编码，不做任何布局决策。
+//
+// 细节依据：
+//   - EXIF orientation 只在「像素宽高与 getImageInfo 宽高交叉」时应用（取景/成品页
+//     一直以 getImageInfo 的宽高为显示真值；180° 尺寸不变无法交叉判定，与旧链路一致不转）；
+//   - 重编码会丢原 EXIF，方向已固化进像素，时间/GPS 由 writeExif 按产品规则重写；
+//   - 文字投影 = CSS text-shadow 0 2px 6px rgba(0,0,0,.55) 的像素等比版，由页面算好传入；
+//   - 行高按 CSS line-height 1.2 建模：字框 = 字号×1.2，基线用 FontMetrics 在框内垂直居中。
+
+export type ComposeSpec = {
+	/** getImageInfo 报告的宽高（显示方向真值，EXIF 扶正的判定基准） */
+	infoW: number
+	infoH: number
+	timeText: string
+	timeFont: number
+	dateText: string
+	dateFont: number
+	weekText: string
+	weekFont: number
+	locLines: Array<string>
+	locFont: number
+	barW: number
+	barH: number
+	gapLine: number
+	gapWeek: number
+	gapLoc: number
+	locGap: number
+	padLeft: number
+	padBottom: number
+	shadowR: number
+	shadowDx: number
+	shadowDy: number
+}
+
+export type ComposeResult = {
+	ok: boolean
+	msg: string
+	path: string
+}
+
+export type ComposeCallback = (res: ComposeResult) => void
+
+/** CSS line-height 1.2 的字框高度 */
+function boxH(font: number): number {
+	return font * 1.2
+}
+
+/** 在字框内垂直居中取基线（ascent 为负值，所以这里是加） */
+function baselineOf(paint: Paint, boxTop: number, hBox: number): number {
+	const fm = new Paint.FontMetrics()
+	paint.getFontMetrics(fm)
+	return boxTop + (hBox - (fm.descent - fm.ascent)) / 2 - fm.ascent
+}
+
+export function composeWatermark(srcPath: string, specJson: string, callback: ComposeCallback): void {
+	const deliver = (res: ComposeResult) => {
+		UTSAndroid.getDispatcher("main").async(function (_) {
+			callback(res)
+		}, null)
+	}
+	const spec = JSON.parse<ComposeSpec>(specJson)
+	if (spec == null) {
+		const r = { ok: false, msg: 'spec 解析失败（非法 JSON）', path: '' } as ComposeResult
+		deliver(r)
+		return
+	}
+	try {
+		// 1. 像素尺寸 + EXIF 方向
+		const bounds = new BitmapFactory.Options()
+		bounds.inJustDecodeBounds = true
+		BitmapFactory.decodeFile(srcPath, bounds)
+		if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+			const r = { ok: false, msg: '照片解码失败(' + bounds.outWidth.toString() + 'x' + bounds.outHeight.toString() + ')', path: '' } as ComposeResult
+			deliver(r)
+			return
+		}
+		const exif = new ExifInterface(srcPath)
+		const oTag = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+		let rotDeg = 0
+		if (oTag == ExifInterface.ORIENTATION_ROTATE_90) rotDeg = 90
+		else if (oTag == ExifInterface.ORIENTATION_ROTATE_180) rotDeg = 180
+		else if (oTag == ExifInterface.ORIENTATION_ROTATE_270) rotDeg = 270
+		// 只在宽高交叉时扶正（判定依据见函数头注释）
+		let needRot = false
+		if (rotDeg == 90 || rotDeg == 270) {
+			if (bounds.outWidth == spec.infoH && bounds.outHeight == spec.infoW) needRot = true
+		}
+
+		// 2. 解码为可画 Bitmap（inMutable 免去整图复制；12MP ARGB_8888 约 48MB）
+		const opts = new BitmapFactory.Options()
+		opts.inMutable = true
+		opts.inPreferredConfig = Bitmap.Config.ARGB_8888
+		let bmp = BitmapFactory.decodeFile(srcPath, opts)
+		if (bmp == null) {
+			const r = { ok: false, msg: '照片解码返回空', path: '' } as ComposeResult
+			deliver(r)
+			return
+		}
+		if (needRot) {
+			const m = new Matrix()
+			m.postRotate(rotDeg.toFloat())
+			const rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true)
+			bmp.recycle()
+			bmp = rotated
+		}
+
+		// 3. 布局：全部锚定原图左下角（与页面 .wm 的 left/bottom 一致）
+		const canvas = new Canvas(bmp)
+		const imgH = bmp.getHeight()
+
+		// 头排（时间 | 竖线 | 日期星期列）与地址块的盒模型
+		const timeBoxH = boxH(spec.timeFont)
+		const dateBoxH = boxH(spec.dateFont)
+		const weekBoxH = boxH(spec.weekFont)
+		const sideColH = dateBoxH + spec.gapWeek + weekBoxH
+		const headRowH = Math.max(Math.max(timeBoxH, spec.barH), sideColH)
+		const locLineH = boxH(spec.locFont)
+		const locBoxH = spec.locLines.length > 0
+			? spec.locLines.length * locLineH + (spec.locLines.length - 1) * spec.locGap
+			: 0
+		const blockH = headRowH + spec.gapLoc + locBoxH
+		const headTop = imgH - spec.padBottom - blockH
+		const x0 = spec.padLeft
+
+		// 文字画笔：白、抗锯齿、投影（竖线不用投影，单独一支笔）
+		const paint = new Paint(Paint.ANTI_ALIAS_FLAG)
+		paint.setColor(Color.WHITE)
+		paint.setShadowLayer(spec.shadowR.toFloat(), spec.shadowDx.toFloat(), spec.shadowDy.toFloat(), 0x8C000000.toInt())
+
+		// 3.1 时间（加粗，等同 CSS font-weight: bold）
+		paint.setTextSize(spec.timeFont.toFloat())
+		paint.setFakeBoldText(true)
+		const timeBoxTop = headTop + (headRowH - timeBoxH) / 2
+		canvas.drawText(spec.timeText, x0.toFloat(), baselineOf(paint, timeBoxTop, timeBoxH).toFloat(), paint)
+		// measureText 返回 Float；number 与 Float 混算 Kotlin 侧合法，无需转换
+		const timeWF: Float = paint.measureText(spec.timeText)
+
+		// 3.2 竖线（白条，无投影）
+		const barPaint = new Paint()
+		barPaint.setColor(Color.WHITE)
+		const barX = x0 + timeWF + spec.gapLine
+		const barTop = headTop + (headRowH - spec.barH) / 2
+		canvas.drawRect(new RectF(barX.toFloat(), barTop.toFloat(), (barX + spec.barW).toFloat(), (barTop + spec.barH).toFloat()), barPaint)
+
+		// 3.3 日期 / 星期列（右邻竖线，左对齐，行距 gapWeek）
+		const sideX = barX + spec.barW + spec.gapLine
+		const sideTop = headTop + (headRowH - sideColH) / 2
+		paint.setFakeBoldText(false)
+		paint.setTextSize(spec.dateFont.toFloat())
+		canvas.drawText(spec.dateText, sideX.toFloat(), baselineOf(paint, sideTop, dateBoxH).toFloat(), paint)
+		paint.setTextSize(spec.weekFont.toFloat())
+		const weekTop = sideTop + dateBoxH + spec.gapWeek
+		canvas.drawText(spec.weekText, sideX.toFloat(), baselineOf(paint, weekTop, weekBoxH).toFloat(), paint)
+
+		// 3.4 地址行（断行结果由页面传入，这里只照排）
+		paint.setTextSize(spec.locFont.toFloat())
+		const locTop = headTop + headRowH + spec.gapLoc
+		for (let i = 0; i < spec.locLines.length; i++) {
+			const lineTop = locTop + i * (locLineH + spec.locGap)
+			canvas.drawText(spec.locLines[i], x0.toFloat(), baselineOf(paint, lineTop, locLineH).toFloat(), paint)
+		}
+
+		// 4. 一次 JPEG 编码落盘到应用缓存目录
+		const ctx = UTSAndroid.getAppContext()!
+		const outPath = ctx.getCacheDir().getAbsolutePath() + '/wm_compose_' + System.currentTimeMillis().toString() + '.jpg'
+		const fos = new FileOutputStream(outPath)
+		bmp.compress(Bitmap.CompressFormat.JPEG, 95, fos)
+		fos.flush()
+		fos.close()
+		bmp.recycle()
+
+		const ok = { ok: true, msg: '', path: outPath } as ComposeResult
+		deliver(ok)
+	} catch (e: Exception) {
+		const r = { ok: false, msg: '水印合成失败: ' + e.message, path: '' } as ComposeResult
 		deliver(r)
 	}
 }
