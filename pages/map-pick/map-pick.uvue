@@ -166,16 +166,17 @@
 
 	/** 点一条结果直接选中返回 */
 	function pick(p: PoiRow): void {
-		// 前置清洗（v3，1011+1146 条高德真实语料验证）：先按旧逻辑组合并清洗，
+		// 前置清洗（v3.1，1797 条高德真实语料验证）：先按旧逻辑组合并清洗，
 		// 清洗后 POI 主体（括号前部分）仍在串里出现 >= 2 次才算真重复；
 		// 此时按信息量二选一——base 去掉主体/括号后还有路名门牌（>= 4 字）用 base，
-		// 否则 name 的括号部分（分院/门店/校区）更准，用 name。两条路主体都只出现一次。
+		// 否则 name 的括号部分（分院/门店/校区）更准，用 name。
+		// 二选一的结果再过一遍 cleanAddress：base 自带的步行导航括号等噪音也要剥掉。
 		const naive = cleanAddress(oldCombine(p.address, p.name))
 		let full = naive
 		if (mainCount(naive, p.name) >= 2) {
 			const main = nameMain(p.name)
 			const rest = baseStrip(p.address, main)
-			full = rest.length >= 4 ? p.address : p.name
+			full = rest.length >= 4 ? cleanAddress(p.address) : cleanAddress(p.name)
 		}
 		mapPick.address = full
 		// 坐标一起带回：主页面写照片 EXIF 的 GPS 用（gcj02，写 EXIF 前再转 wgs84）
