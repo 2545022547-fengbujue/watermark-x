@@ -72,6 +72,11 @@
 				</view>
 			</view>
 
+			<!-- 手动检测更新 -->
+			<view v-if="photo.length === 0" class="icon-btn" :style="'position:absolute;right:64px;top:' + hintTop + 'px'" hover-class="btn-hover" @click="onCheckUpdate">
+				<image class="icon-img" :style="iconStyle(1)" src="/static/icons/download.svg"></image>
+			</view>
+
 			<!-- 顶部图标行（软件取景）：闪光/翻转/网格/定时。长按定时可自定义秒数 -->
 			<view v-if="photo.length === 0 && camMode === 'inapp'" class="icon-row" :style="'top:' + hintTop + 'px'">
 				<view class="icon-btn icon-first" hover-class="btn-hover" @click="cycleFlash">
@@ -218,6 +223,7 @@
 	import { locate, gcj2wgs } from '../../utils/geo'
 	import { takeMapPick } from '../../utils/store'
 	import { logI, logW, logE } from '../../utils/logger'
+	import { promptUpdateManual } from '../../utils/updater'
 	// #ifdef APP-ANDROID
 	import { writeExif, composeWatermark, ComposeSpec, focusAt, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
 	// #endif
@@ -1053,6 +1059,12 @@
 	/** 操作提示：一行文案，1.5 秒自动消失 */
 	function toast(text: string): void {
 		uni.showToast({ title: text, icon: 'none', duration: 1500 })
+	}
+
+	/** 手动检测更新：有新版本弹更新框，没有则提示已是最新 */
+	function onCheckUpdate(): void {
+		logI('UPD', '手动检测更新')
+		promptUpdateManual()
 	}
 
 	function cycleFlash(): void {

@@ -157,25 +157,47 @@ export function downloadAndInstall(info: UpdateInfo): void {
 export function promptUpdate(): void {
 	checkUpdate().then((info) => {
 		if (info == null) return
-		uni.showModal({
-			title: '发现新版本 ' + info.versionName,
-			content: info.note.length > 0 ? info.note : '修复已知问题，优化体验。',
-			confirmText: '立即更新',
-			cancelText: info.force ? '' : '下次再说',
-			showCancel: !info.force,
-			success: (r) => {
-				if (r.confirm) downloadAndInstall(info)
-				else if (info.force) {
-					// 强制更新：取消也不放行，再次弹窗
-					uni.showModal({
-						title: '需要更新',
-						content: '当前版本过旧，必须更新后才能继续使用。',
-						showCancel: false,
-						confirmText: '立即更新',
-						success: () => downloadAndInstall(info)
-					})
-				}
+		showUpdateDialog(info)
+	})
+}
+
+/** 手动点「检测更新」：无论有没有新版本都给明确反馈 */
+export function promptUpdateManual(): void {
+	uni.showLoading({ title: '正在检查更新' })
+	checkUpdate().then((info) => {
+		uni.hideLoading()
+		if (info != null) {
+			showUpdateDialog(info)
+			return
+		}
+		const v = str(uni.getAppBaseInfo().appVersion)
+		uni.showToast({ title: v.length > 0 ? '已是最新版本 ' + v : '已是最新版本', icon: 'none', duration: 1800 })
+	}).catch((e: any) => {
+		uni.hideLoading()
+		logW('UPD', '手动检测失败: ' + str(e))
+		uni.showToast({ title: '检查失败，请检查网络', icon: 'none', duration: 1800 })
+	})
+}
+
+function showUpdateDialog(info: UpdateInfo): void {
+	uni.showModal({
+		title: '发现新版本 ' + info.versionName,
+		content: info.note.length > 0 ? info.note : '修复已知问题，优化体验。',
+		confirmText: '立即更新',
+		cancelText: info.force ? '' : '下次再说',
+		showCancel: !info.force,
+		success: (r) => {
+			if (r.confirm) downloadAndInstall(info)
+			else if (info.force) {
+				// 强制更新：取消也不放行，再次弹窗
+				uni.showModal({
+					title: '需要更新',
+					content: '当前版本过旧，必须更新后才能继续使用。',
+					showCancel: false,
+					confirmText: '立即更新',
+					success: () => downloadAndInstall(info)
+				})
 			}
-		})
+		}
 	})
 }
