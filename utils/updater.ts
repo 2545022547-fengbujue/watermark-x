@@ -36,8 +36,16 @@ function str(v: any): string {
 	return v.toString()
 }
 
+/** 最近一次检测失败的原因（空字符串=没有失败）；手动检测用它区分「已是最新」和「检查失败」 */
+let lastCheckError = ''
+
+export function getLastCheckError(): string {
+	return lastCheckError
+}
+
 /** 拉取并比对版本，本地已是最新（或处于基座环境/网络失败）返回 null */
 export function checkUpdate(): Promise<UpdateInfo | null> {
+	lastCheckError = ''
 	return new Promise<UpdateInfo | null>((resolve) => {
 		// 标准基座（真机运行/开发环境）不检测：读到的版本号是基座的，不是本应用的
 		const info = uni.getAppBaseInfo()
@@ -67,6 +75,7 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 				const body = res.data as any
 				if (body == null) {
 					logW('UPD', 'version.json 空响应 http=' + str(res.statusCode))
+					lastCheckError = '服务器返回空数据'
 					resolve(null)
 					return
 				}
@@ -77,6 +86,7 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 						data = JSON.parse(body as string)
 					} catch (e) {
 						logW('UPD', 'version.json 解析失败')
+						lastCheckError = '版本信息解析失败'
 						resolve(null)
 						return
 					}
@@ -90,6 +100,7 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 				const downloadUrl = str(data.url)
 				if (downloadUrl.length === 0) {
 					logW('UPD', '远端 url 为空')
+					lastCheckError = '版本信息缺少下载地址'
 					resolve(null)
 					return
 				}
@@ -103,8 +114,10 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 				} as UpdateInfo)
 			},
 			fail: (e) => {
-				logW('UPD', '检测更新网络失败: ' + str(e != null ? e.errMsg : ''))
-				// 网络失败静默跳过，不打扰用户
+				const msg = str(e != null ? e.errMsg : '')
+				logW('UPD', '检测更新网络失败: ' + msg)
+				lastCheckError = '网络连接失败'
+				// 启动时静默跳过，不打扰用户；手动检测会读 lastCheckError 给出提示
 				resolve(null)
 			}
 		})
@@ -133,12 +146,14 @@ export function promptUpdateManual(): void {
 			showUpdateDialog(info)
 			return
 		}
+		// 区分「确实是最新」与「没查成」：后者提示原因，不要糊成「已是最新」
+		const err = getLastCheckError()
+		if (err.length > 0) {
+			uni.showToast({ title: '检查失败：' + err, icon: 'none', duration: 2200 })
+			return
+		}
 		const v = str(uni.getAppBaseInfo().appVersion)
 		uni.showToast({ title: v.length > 0 ? '已是最新版本 ' + v : '已是最新版本', icon: 'none', duration: 1800 })
-	}).catch((e: any) => {
-		uni.hideLoading()
-		logW('UPD', '手动检测失败: ' + str(e))
-		uni.showToast({ title: '检查失败，请检查网络', icon: 'none', duration: 1800 })
 	})
 }
 
