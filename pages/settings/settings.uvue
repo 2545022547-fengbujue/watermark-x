@@ -53,8 +53,7 @@
 	}
 
 	function onFeedback(): void {
-		logI('UI', '问题反馈入口点击')
-		uni.showToast({ title: '反馈渠道建设中', icon: 'none' })
+		uni.navigateTo({ url: '/pages/feedback/feedback' })
 	}
 </script>
 

@@ -1,0 +1,26 @@
+<template>
+	<web-view class="wb" :src="url"></web-view>
+</template>
+
+<script setup lang="ts">
+	/**
+	 * 问卷承载页：链接由反馈页传入（腾讯问卷创建后回填反馈页的 SURVEY_URL）。
+	 */
+	const url = ref('')
+
+	onLoad((opts: OnLoadOptions) => {
+		const raw = opts != null ? opts['url'] : null
+		if (raw != null && raw.length > 0) {
+			url.value = decodeURIComponent(raw)
+		} else {
+			url.value = ''
+		}
+	})
+</script>
+
+<style>
+	.wb {
+		flex: 1;
+		background-color: #FFFFFF;
+	}
+</style>

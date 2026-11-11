@@ -1,0 +1,148 @@
+<template>
+	<view class="page">
+		<view class="input-card">
+			<textarea class="input" v-model="content" :maxlength="500" placeholder="描述问题" placeholder-style="color:#B0B3B8" />
+		</view>
+		<view class="row">
+			<image class="row-icon" src="/static/icons/settings/file-text.svg"></image>
+			<text class="row-title">附带日志</text>
+			<switch :checked="withLogs" background-color="#E5E6EB" activeBackgroundColor="#4A9EFF" @change="onLogsChange" />
+		</view>
+		<view class="submit" hover-class="submit-hover" @click="onSubmit">
+			<text class="submit-t">提交反馈</text>
+		</view>
+		<view class="divider"></view>
+		<view class="row" hover-class="row-hover" @click="openSurvey">
+			<image class="row-icon" src="/static/icons/settings/message-square.svg"></image>
+			<text class="row-title">问卷反馈</text>
+			<image class="row-arrow" src="/static/icons/settings/chevron-right.svg"></image>
+		</view>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { logI } from '../../utils/logger'
+
+	/**
+	 * 反馈主通道：应用内表单（提交接口接入云函数后启用）。
+	 * 辅通道：问卷反馈，跳腾讯问卷 web-view，链接创建问卷后回填。
+	 */
+	const SURVEY_URL = ''
+
+	const content = ref('')
+	const withLogs = ref(false)
+
+	function onSubmit(): void {
+		if (content.value.length === 0) {
+			uni.showToast({ title: '请描述问题', icon: 'none' })
+		} else {
+			logI('UI', '反馈提交占位（提交通道未接入）')
+			uni.showToast({ title: '通道即将开放', icon: 'none' })
+		}
+	}
+
+	/** 开启前告知：日志含定位地址，用户确认才附带 */
+	function onLogsChange(e: UniSwitchChangeEvent): void {
+		if (e.detail.value) {
+			uni.showModal({
+				title: '附带日志',
+				content: '日志含定位地址，确定附带？',
+				success: (r) => {
+					if (r.confirm) {
+						withLogs.value = true
+					} else {
+						withLogs.value = false
+					}
+				}
+			})
+		} else {
+			withLogs.value = false
+		}
+	}
+
+	function openSurvey(): void {
+		if (SURVEY_URL.length === 0) {
+			uni.showToast({ title: '问卷即将开放', icon: 'none' })
+		} else {
+			uni.navigateTo({ url: '/pages/feedback/survey?url=' + encodeURIComponent(SURVEY_URL) })
+		}
+	}
+
+	onLoad(() => {
+		logI('UI', '打开反馈页')
+	})
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		background-color: #FFFFFF;
+	}
+
+	.input-card {
+		margin: 14px 16px 0 16px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #E5E6EB;
+		border-radius: 12px;
+		padding: 10px 12px;
+	}
+
+	.input {
+		width: 100%;
+		height: 120px;
+		font-size: 15px;
+		color: #1A1A1A;
+	}
+
+	.row {
+		flex-direction: row;
+		align-items: center;
+		padding: 14px 16px;
+	}
+
+	.row-icon {
+		width: 20px;
+		height: 20px;
+		margin-right: 12px;
+	}
+
+	.row-title {
+		color: #1A1A1A;
+		font-size: 16px;
+		flex: 1;
+	}
+
+	.row-arrow {
+		width: 16px;
+		height: 16px;
+	}
+
+	.row-hover {
+		background-color: #F5F6F7;
+	}
+
+	.submit {
+		margin: 16px;
+		height: 44px;
+		border-radius: 12px;
+		background-color: #4A9EFF;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.submit-t {
+		color: #FFFFFF;
+		font-size: 16px;
+	}
+
+	.submit-hover {
+		background-color: #3D8EE8;
+	}
+
+	.divider {
+		height: 1px;
+		background-color: #F0F1F3;
+		margin-left: 48px;
+	}
+</style>
