@@ -2104,7 +2104,6 @@
 		font-weight: bold;
 		line-height: 1.2;
 		/* 大模糊 + 低透明度：柔和的投影，不会在笔画边上糊出一圈重影 */
-		text-shadow: 0px 2px 6px rgba(0, 0, 0, 0.55);
 	}
 
 	.wm-bar {
@@ -2118,13 +2117,11 @@
 	.wm-date {
 		color: #ffffff;
 		line-height: 1.2;
-		text-shadow: 0px 2px 6px rgba(0, 0, 0, 0.55);
 	}
 
 	.wm-week {
 		color: #ffffff;
 		line-height: 1.2;
-		text-shadow: 0px 2px 6px rgba(0, 0, 0, 0.55);
 	}
 
 	.wm-loc-box {
@@ -2134,7 +2131,6 @@
 	.wm-loc {
 		color: #ffffff;
 		line-height: 1.2;
-		text-shadow: 0px 2px 6px rgba(0, 0, 0, 0.55);
 	}
 
 	/* 控制面板 */
