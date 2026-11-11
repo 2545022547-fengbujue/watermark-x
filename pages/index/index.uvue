@@ -1473,15 +1473,16 @@
 		// 诊断：把值本身、类型也记下来，便于排查「比较失配」这类问题
 		const mode = camMode.value
 		// 判断口径：默认走系统相机，只有明确处于软件取景才走软件快门。
-		// 早期用 === 'system' 的写法在真机上出现过「值打印是 system 但比较为假」，
-		// 导致系统相机模式下点快门走进了软件快门（提示相机未就绪）。
 		const isSystem = !(mode === 'inapp')
 		logI('CAMDIAG', '快门 mode=' + mode + ' type=' + typeof mode + ' isSystem=' + (isSystem ? '1' : '0') + ' busy=' + (busy.value ? '1' : '0') + ' timer=' + timerMode.value)
+
+		// 一律用 if / else if / else 单链，不写提前 return。
+		// 本编译器对「函数内多次 early return」会丢分支：实测产物里
+		// `if (isSystem) {... return}` 整段消失、`if (busy) { ...; return }` 的 return 也丢了，
+		// 于是系统相机模式下点快门直接掉进软件快门分支（提示相机未就绪）。
 		if (busy.value) {
 			logW('CAMDIAG', '快门被 busy 拦住（上一个操作未回调）')
-			return
-		}
-		if (isSystem) {
+		} else if (isSystem) {
 			// 第一次调系统相机前说明一下，勾过「不再提醒」就直接开
 			if (tipDismissed.value) {
 				pickBySystemCamera()
@@ -1489,15 +1490,13 @@
 				noTip.value = false
 				showCamTip.value = true
 			}
-			return
-		}
-		// 软件取景 + 定时开：先倒计时再拍（系统相机有自己的定时，不用我们代劳）
-		if (timerMode.value !== 'off') {
+		} else if (timerMode.value !== 'off') {
+			// 软件取景 + 定时开：先倒计时再拍（系统相机有自己的定时，不用我们代劳）
 			const sec = parseInt(timerMode.value)
 			startCountdown(isNaN(sec) || sec <= 0 ? 3 : sec)
-			return
+		} else {
+			shootInApp()
 		}
-		shootInApp()
 	}
 
 	function confirmCamTip(): void {
