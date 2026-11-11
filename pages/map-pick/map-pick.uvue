@@ -166,14 +166,81 @@
 
 	/** 点一条结果直接选中返回 */
 	function pick(p: PoiRow): void {
-		const base = p.address
-		const full = base.length === 0 ? p.name : (base.indexOf(p.name) >= 0 ? base : base + p.name)
-		mapPick.address = cleanAddress(full)
+		// 前置清洗（v3，1011+1146 条高德真实语料验证）：先按旧逻辑组合并清洗，
+		// 清洗后 POI 主体（括号前部分）仍在串里出现 >= 2 次才算真重复；
+		// 此时按信息量二选一——base 去掉主体/括号后还有路名门牌（>= 4 字）用 base，
+		// 否则 name 的括号部分（分院/门店/校区）更准，用 name。两条路主体都只出现一次。
+		const naive = cleanAddress(oldCombine(p.address, p.name))
+		let full = naive
+		if (mainCount(naive, p.name) >= 2) {
+			const main = nameMain(p.name)
+			const rest = baseStrip(p.address, main)
+			full = rest.length >= 4 ? p.address : p.name
+		}
+		mapPick.address = full
 		// 坐标一起带回：主页面写照片 EXIF 的 GPS 用（gcj02，写 EXIF 前再转 wgs84）
 		mapPick.lat = p.lat
 		mapPick.lon = p.lon
 		mapPick.has = true
 		uni.navigateBack()
+	}
+
+	/** POI 名去掉括号部分后的主体，如「福建医科大学（北门）」->「福建医科大学」 */
+	function nameMain(n: string): string {
+		const c1 = n.indexOf('(')
+		const c2 = n.indexOf('（')
+		let cut = n.length
+		if (c1 >= 0) cut = Math.min(cut, c1)
+		if (c2 >= 0) cut = Math.min(cut, c2)
+		return n.substring(0, cut)
+	}
+
+	/** 主体在串里出现的次数 */
+	function mainCount(full: string, name: string): number {
+		const main = nameMain(name)
+		if (main.length === 0) return 0
+		let count = 0
+		let idx = 0
+		while (true) {
+			const f = full.indexOf(main, idx)
+			if (f < 0) break
+			count++
+			idx = f + main.length
+		}
+		return count
+	}
+
+	/** base 去掉主体与括号组后的剩余部分（判断是否还有路名门牌等实际地址信息） */
+	function baseStrip(base: string, main: string): string {
+		let rest = base
+		while (main.length > 0 && rest.indexOf(main) >= 0) {
+			const i = rest.indexOf(main)
+			rest = rest.substring(0, i) + rest.substring(i + main.length)
+		}
+		// 手写剥括号组（与 cleanAddress 风格一致，不依赖正则）
+		let out = ''
+		let i = 0
+		while (i < rest.length) {
+			const ch = rest.charAt(i)
+			if (ch === '(' || ch === '（') {
+				const close = ch === '(' ? ')' : '）'
+				const end = rest.indexOf(close, i + 1)
+				if (end < 0) {
+					out += rest.substring(i)
+					break
+				}
+				i = end + 1
+			} else {
+				out += ch
+				i++
+			}
+		}
+		return out.trim()
+	}
+
+	/** 旧组合逻辑（追加 POI 名），供 v3 清洗前的组合用 */
+	function oldCombine(base: string, name: string): string {
+		return base.length === 0 ? name : (base.indexOf(name) >= 0 ? base : base + name)
 	}
 </script>
 
