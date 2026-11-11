@@ -77,6 +77,11 @@
 				<image class="icon-img" :style="iconStyle(1)" src="/static/icons/download.svg"></image>
 			</view>
 
+			<!-- 运行日志入口（排查问题用）：查看/导出/分享日志文件 -->
+			<view v-if="photo.length === 0" class="log-btn" :style="'position:absolute;right:116px;top:' + hintTop + 'px'" @click="openLog">
+				<text class="log-btn-t">日志</text>
+			</view>
+
 			<!-- 顶部图标行（软件取景）：闪光/翻转/网格/定时。长按定时可自定义秒数 -->
 			<view v-if="photo.length === 0 && camMode === 'inapp'" class="icon-row" :style="'top:' + hintTop + 'px'">
 				<view class="icon-btn icon-first" hover-class="btn-hover" @click="cycleFlash">
@@ -1047,6 +1052,7 @@
 
 	/** 系统相机 / 软件取景 切换 */
 	function toggleCamMode(): void {
+		logI('CAMDIAG', '切模式 前=' + camMode.value + ' busy=' + (busy.value ? '1' : '0'))
 		camMode.value = camMode.value === 'system' ? 'inapp' : 'system'
 		setTimeout(() => measureStage(), 150)
 		applyVolKey()
@@ -1147,6 +1153,8 @@
 	const gridH2 = computed<number>(() => Math.round(ovH.value * 2 / 3))
 
 	function onCamInit(e: any): void {
+		// 诊断：取景组件初始化（切前后摄、切回软件模式都会重新触发）
+		logI('CAMDIAG', 'camera initdone mode=' + camMode.value + ' busy=' + (busy.value ? '1' : '0'))
 		try {
 			const d = e.detail
 			if (d != null && d.maxZoom != null && d.maxZoom > 0) {
@@ -1460,7 +1468,12 @@
 
 	/** 快门：默认交给系统相机，辅助模式才用软件取景 */
 	function shoot(): void {
-		if (busy.value) return
+		// 诊断：按快门那一刻的关键状态（只记录，不改变流程）
+		logI('CAMDIAG', '快门按下 mode=' + camMode.value + ' busy=' + (busy.value ? '1' : '0') + ' timer=' + timerMode.value)
+		if (busy.value) {
+			logW('CAMDIAG', '快门被 busy 拦住（上一个操作未回调）')
+			return
+		}
 		if (camMode.value === 'system') {
 			// 第一次调系统相机前说明一下，勾过「不再提醒」就直接开
 			if (tipDismissed.value) {
@@ -1501,6 +1514,7 @@
 	function pickBySystemCamera(): void {
 		busy.value = true
 		logI('CAM', '拉起系统相机')
+		logI('CAMDIAG', '系统相机路径：busy=true，调用 chooseImage')
 		uni.chooseImage({
 			count: 1,
 			sizeType: ['original'],
@@ -1519,6 +1533,7 @@
 			fail: (e) => {
 				busy.value = false
 				const msg = e.errMsg ?? ''
+				logW('CAMDIAG', '系统相机 fail: ' + msg)
 				if (msg.indexOf('cancel') < 0) {
 					uni.showToast({ title: '打开相机失败', icon: 'none' })
 				}
@@ -1532,6 +1547,7 @@
 		shutterFeedback()
 
 		const ctx = uni.createCameraContext()
+		logI('CAMDIAG', '软件快门 ctx=' + (ctx != null ? 'ok' : 'null'))
 		if (ctx == null) {
 			busy.value = false
 			uni.showToast({ title: '相机未就绪', icon: 'none' })
