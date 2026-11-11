@@ -72,14 +72,9 @@
 				</view>
 			</view>
 
-			<!-- 手动检测更新 -->
-			<view v-if="photo.length === 0" class="icon-btn" :style="'position:absolute;right:64px;top:' + hintTop + 'px'" hover-class="btn-hover" @click="onCheckUpdate">
-				<image class="icon-img" :style="iconStyle(1)" src="/static/icons/download.svg"></image>
-			</view>
-
-			<!-- 运行日志入口（排查问题用）：查看/导出/分享日志文件 -->
-			<view v-if="photo.length === 0" class="log-btn" :style="'position:absolute;right:116px;top:' + hintTop + 'px'" @click="openLog">
-				<text class="log-btn-t">日志</text>
+			<!-- 设置页入口：检查更新、运行日志、相机方式、问题反馈 -->
+			<view v-if="photo.length === 0" class="icon-btn" :style="'position:absolute;right:64px;top:' + hintTop + 'px'" hover-class="btn-hover" @click="openSettings">
+				<image class="icon-img" :style="iconStyle(1)" src="/static/icons/settings.svg"></image>
 			</view>
 
 			<!-- 顶部图标行（软件取景）：闪光/翻转/网格/定时。长按定时可自定义秒数 -->
@@ -250,7 +245,6 @@
 	import { locate, gcj2wgs } from '../../utils/geo'
 	import { takeMapPick } from '../../utils/store'
 	import { logI, logW, logE } from '../../utils/logger'
-	import { promptUpdateManual } from '../../utils/updater'
 	import { dlVisible, dlPercent, dlSizeText, dlSpeedText, cancelDownload, runInBackground } from '../../utils/download-hub'
 	// #ifdef APP-ANDROID
 	import { writeExif, composeWatermark, saveToGallery, ComposeSpec, focusAt, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
@@ -329,11 +323,13 @@
 	const shotLandscape = ref(false)
 	/**
 	 * 拍照方式。
-	 *   system —— 默认，调系统相机。方向、对焦、曝光全由系统负责，出图一定是正的，
+	 *   inapp  —— 默认，软件内实时取景：闪光、网格、定时、变焦等辅助能力齐全。
+	 *   system —— 调系统相机。方向、对焦、曝光全由系统负责，出图一定是正的，
 	 *             我们只管往上面画水印，不碰任何成像环节。
-	 *   inapp  —— 辅助，软件内实时取景，需要自己处理方向，坑多，所以只做可选。
+	 * 选择持久化在 camModeInapp（'1'=软件取景，'0'=系统相机）：设置页开关与
+	 * 首页按钮都会写入，首页 onShow 时按存储值对齐，两处入口永远一致。
 	 */
-	const camMode = ref('system')
+	const camMode = ref(uni.getStorageSync('camModeInapp') !== '0' ? 'inapp' : 'system')
 
 	/** 系统相机提示弹窗 */
 	const showCamTip = ref(false)
@@ -979,6 +975,13 @@
 		}
 		// 从其他页面回来时恢复音量键快门（onHide 里关掉了）
 		applyVolKey()
+		// 设置页可能改过相机方式：按存储值对齐（没改过则与当前一致，无动作）
+		const want = uni.getStorageSync('camModeInapp') !== '0' ? 'inapp' : 'system'
+		if (camMode.value !== want) {
+			camMode.value = want
+			setTimeout(() => measureStage(), 150)
+			applyVolKey()
+		}
 	})
 
 	// 离开页面（如地图选点）时关掉音量键快门，防止在其他页面误触快门
@@ -1055,6 +1058,7 @@
 		const isInapp = camMode.value === 'inapp'
 		logI('CAMDIAG', '切模式 当前=' + camMode.value + ' type=' + typeof camMode.value + ' isInapp=' + (isInapp ? '1' : '0') + ' busy=' + (busy.value ? '1' : '0'))
 		camMode.value = isInapp ? 'system' : 'inapp'
+		uni.setStorageSync('camModeInapp', camMode.value === 'inapp' ? '1' : '0')
 		setTimeout(() => measureStage(), 150)
 		applyVolKey()
 		// 切换到哪个模式直接由上面的判定得出，不再二次读值比较
@@ -1092,10 +1096,9 @@
 		uni.showToast({ title: text, icon: 'none', duration: 1500 })
 	}
 
-	/** 手动检测更新：有新版本弹更新框，没有则提示已是最新 */
-	function onCheckUpdate(): void {
-		logI('UPD', '手动检测更新')
-		promptUpdateManual()
+	/** 打开设置页：检查更新、运行日志、相机方式、问题反馈 */
+	function openSettings(): void {
+		uni.navigateTo({ url: '/pages/settings/settings' })
 	}
 
 	function cycleFlash(): void {
@@ -1463,16 +1466,11 @@
 		})
 	}
 
-	/** 打开运行日志页：查看/导出/分享 */
-	function openLog(): void {
-		uni.navigateTo({ url: '/pages/log/log' })
-	}
-
-	/** 快门：默认交给系统相机，辅助模式才用软件取景 */
+	/** 快门：软件取景走软件快门，系统相机模式交给系统相机拍 */
 	function shoot(): void {
 		// 诊断：把值本身、类型也记下来，便于排查「比较失配」这类问题
 		const mode = camMode.value
-		// 判断口径：默认走系统相机，只有明确处于软件取景才走软件快门。
+		// 判断口径：只有明确处于软件取景才走软件快门，其余一律交给系统相机。
 		const isSystem = !(mode === 'inapp')
 		logI('CAMDIAG', '快门 mode=' + mode + ' type=' + typeof mode + ' isSystem=' + (isSystem ? '1' : '0') + ' busy=' + (busy.value ? '1' : '0') + ' timer=' + timerMode.value)
 
@@ -2009,14 +2007,6 @@
 		background-color: rgba(255, 255, 255, 0.08);
 	}
 
-	.log-btn {
-		position: absolute;
-		right: 62px;
-		padding: 8px 10px;
-		border-radius: 16px;
-		background-color: rgba(255, 255, 255, 0.08);
-	}
-
 	/* 顶部图标行：闪光/翻转/网格/水平/定时/音量，软件取景时显示 */
 	.icon-row {
 		position: absolute;
@@ -2039,11 +2029,6 @@
 	.icon-img {
 		width: 22px;
 		height: 22px;
-	}
-
-	.log-btn-t {
-		color: rgba(255, 255, 255, 0.7);
-		font-size: 12px;
 	}
 
 	.cam-icon {

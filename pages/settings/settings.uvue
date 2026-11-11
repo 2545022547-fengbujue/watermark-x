@@ -1,0 +1,99 @@
+<template>
+	<view class="page">
+		<view class="row" hover-class="row-hover" @click="onCheckUpdate">
+			<image class="row-icon" src="/static/icons/settings/refresh-cw.svg"></image>
+			<text class="row-title">检查更新</text>
+			<image class="row-arrow" src="/static/icons/settings/chevron-right.svg"></image>
+		</view>
+		<view class="divider"></view>
+		<view class="row" hover-class="row-hover" @click="openLog">
+			<image class="row-icon" src="/static/icons/settings/file-text.svg"></image>
+			<text class="row-title">运行日志</text>
+			<image class="row-arrow" src="/static/icons/settings/chevron-right.svg"></image>
+		</view>
+		<view class="divider"></view>
+		<view class="row">
+			<image class="row-icon" src="/static/icons/settings/camera.svg"></image>
+			<text class="row-title">软件相机</text>
+			<switch :checked="softCam" background-color="#E5E6EB" activeBackgroundColor="#4A9EFF" @change="onSoftCamChange" />
+		</view>
+		<view class="divider"></view>
+		<view class="row" hover-class="row-hover" @click="onFeedback">
+			<image class="row-icon" src="/static/icons/settings/message-square.svg"></image>
+			<text class="row-title">问题反馈</text>
+			<image class="row-arrow" src="/static/icons/settings/chevron-right.svg"></image>
+		</view>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { logI } from '../../utils/logger'
+	import { promptUpdateManual } from '../../utils/updater'
+
+	/**
+	 * 软件相机开关。与首页共用存储键 camModeInapp（'1'=软件取景，'0'=系统相机），
+	 * 没有存储记录时默认开启；首页 onShow 时按存储值对齐，改完返回立即生效。
+	 */
+	const softCam = ref(uni.getStorageSync('camModeInapp') !== '0')
+
+	function onCheckUpdate(): void {
+		logI('UPD', '设置页手动检测更新')
+		promptUpdateManual()
+	}
+
+	function openLog(): void {
+		uni.navigateTo({ url: '/pages/log/log' })
+	}
+
+	function onSoftCamChange(e: UniSwitchChangeEvent): void {
+		softCam.value = e.detail.value
+		uni.setStorageSync('camModeInapp', softCam.value ? '1' : '0')
+		logI('CAMDIAG', '设置页切模式 -> ' + (softCam.value ? 'inapp' : 'system'))
+		uni.showToast({ title: softCam.value ? '软件相机：开' : '系统相机：开', icon: 'none' })
+	}
+
+	function onFeedback(): void {
+		logI('UI', '问题反馈入口点击')
+		uni.showToast({ title: '反馈渠道建设中', icon: 'none' })
+	}
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		background-color: #FFFFFF;
+	}
+
+	.row {
+		flex-direction: row;
+		align-items: center;
+		padding: 14px 16px;
+	}
+
+	.row-icon {
+		width: 20px;
+		height: 20px;
+		margin-right: 12px;
+	}
+
+	.row-title {
+		color: #1A1A1A;
+		font-size: 16px;
+		flex: 1;
+	}
+
+	.row-arrow {
+		width: 16px;
+		height: 16px;
+	}
+
+	.row-hover {
+		background-color: #F5F6F7;
+	}
+
+	.divider {
+		height: 1px;
+		background-color: #F0F1F3;
+		margin-left: 48px;
+	}
+</style>

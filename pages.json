@@ -29,6 +29,15 @@
 				"navigationBarTextStyle": "white",
 				"backgroundColor": "#08080A"
 			}
+		},
+		{
+			"path": "pages/settings/settings",
+			"style": {
+				"navigationBarTitleText": "设置",
+				"navigationBarBackgroundColor": "#FFFFFF",
+				"navigationBarTextStyle": "black",
+				"backgroundColor": "#FFFFFF"
+			}
 		}
 	],
 	"globalStyle": {
