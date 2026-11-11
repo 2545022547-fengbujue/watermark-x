@@ -3,13 +3,25 @@
 		<view class="input-card">
 			<textarea class="input" v-model="content" :maxlength="500" placeholder="描述问题" placeholder-style="color:#B0B3B8" />
 		</view>
+		<view class="row" hover-class="row-hover" @click="pickImage">
+			<image class="row-icon" src="/static/icons/settings/camera.svg"></image>
+			<text class="row-title">添加图片</text>
+			<text class="row-count">{{ photos.length }}/3</text>
+			<image class="row-arrow" src="/static/icons/settings/chevron-right.svg"></image>
+		</view>
+		<view v-if="photos.length > 0" class="thumbs">
+			<view v-for="(p, idx) in photos" :key="p" class="thumb-box">
+				<image class="thumb" :src="p" mode="aspectFill"></image>
+				<text class="thumb-x" @click="removePhoto(idx)">X</text>
+			</view>
+		</view>
 		<view class="row">
 			<image class="row-icon" src="/static/icons/settings/file-text.svg"></image>
 			<text class="row-title">附带日志</text>
 			<switch :checked="withLogs" background-color="#E5E6EB" activeBackgroundColor="#4A9EFF" @change="onLogsChange" />
 		</view>
-		<view class="submit" hover-class="submit-hover" @click="onSubmit">
-			<text class="submit-t">提交反馈</text>
+		<view class="submit" :class="submitting ? 'submit-disabled' : ''" hover-class="submit-hover" @click="onSubmit">
+			<text class="submit-t">{{ submitting ? '提交中' : '提交反馈' }}</text>
 		</view>
 		<view class="divider"></view>
 		<view class="row" hover-class="row-hover" @click="openSurvey">
@@ -21,24 +33,161 @@
 </template>
 
 <script setup lang="ts">
-	import { logI } from '../../utils/logger'
+	import { logI, logE, dumpLogs } from '../../utils/logger'
 
 	/**
-	 * 反馈主通道：应用内表单（提交接口接入云函数后启用）。
+	 * 反馈主通道：应用内表单 -> HTTP 网关 -> 云函数 -> PG（app_feedback / app_feedback_files）。
+	 * 附件：图片选本地压缩图，读 base64 随 JSON 提交，单张 <=2M，最多 3 张。
 	 * 辅通道：问卷反馈，跳腾讯问卷 web-view，链接创建问卷后回填。
 	 */
+	const API_URL = 'https://tencent-yunkaifa2026-d4a512fd020-1409644358.ap-shanghai.app.tcloudbase.com/feedback'
 	const SURVEY_URL = ''
+
+	const MAX_PHOTOS = 3
+	const MAX_PHOTO_BYTES = 2 * 1024 * 1024
 
 	const content = ref('')
 	const withLogs = ref(false)
+	const photos = ref<string[]>([])
+	const submitting = ref(false)
+
+	/** 设备标识：首次生成持久化，用于服务端限频 */
+	function deviceId(): string {
+		let id = uni.getStorageSync('wmx_device_id') as string
+		if (id == null || id.length === 0) {
+			id = 'd' + Date.now().toString(36) + Math.floor(Math.random() * 1000000000).toString(36)
+			uni.setStorageSync('wmx_device_id', id)
+		}
+		return id
+	}
+
+	function pickImage(): void {
+		const remain = MAX_PHOTOS - photos.value.length
+		if (remain <= 0) {
+			uni.showToast({ title: '最多3张', icon: 'none' })
+			return
+		}
+		uni.chooseImage({
+			count: remain,
+			sizeType: ['compressed'],
+			success: (res) => {
+				let oversize = 0
+				for (let i = 0; i < res.tempFiles.length; i++) {
+					if (photos.value.length >= MAX_PHOTOS) break
+					const f = res.tempFiles[i]
+					if (f.size > MAX_PHOTO_BYTES) {
+						oversize++
+						continue
+					}
+					photos.value.push(f.path)
+				}
+				if (oversize > 0) {
+					uni.showToast({ title: '单张≤2M已跳过', icon: 'none' })
+				}
+			}
+		})
+	}
+
+	function removePhoto(idx: number): void {
+		photos.value.splice(idx, 1)
+	}
+
+	/** 按扩展名推断 mime（系统相机/相册选出的压缩图） */
+	function mimeOf(path: string): string {
+		const lower = path.toLowerCase()
+		if (lower.lastIndexOf('.png') >= 0) return 'image/png'
+		if (lower.lastIndexOf('.webp') >= 0) return 'image/webp'
+		return 'image/jpeg'
+	}
+
+	function toastErr(code: string): void {
+		let msg = '提交失败'
+		if (code === 'BAD_CONTENT') msg = '请描述问题'
+		else if (code === 'TOO_MANY') msg = '提交频繁，明天再试'
+		else if (code === 'FILE_TOO_LARGE') msg = '图片过大'
+		else if (code === 'TOO_MANY_FILES') msg = '图片过多'
+		else if (code === 'BAD_JSON' || code === 'BAD_DEVICE') msg = '提交失败'
+		uni.showToast({ title: msg, icon: 'none' })
+	}
 
 	function onSubmit(): void {
-		if (content.value.length === 0) {
+		if (submitting.value) return
+		const text = content.value.trim()
+		if (text.length === 0) {
 			uni.showToast({ title: '请描述问题', icon: 'none' })
-		} else {
-			logI('UI', '反馈提交占位（提交通道未接入）')
-			uni.showToast({ title: '通道即将开放', icon: 'none' })
+			return
 		}
+
+		// 附件读 base64（本地临时文件，选图时已过滤超限）
+		const files: UTSJSONObject[] = []
+		for (let i = 0; i < photos.value.length; i++) {
+			const p = photos.value[i]
+			let b64 = ''
+			try {
+				const fsm = uni.getFileSystemManager()
+				b64 = fsm.readFileSync(p, 'base64') as string
+			} catch (e) {
+				logE('FB', '附件读取失败: ' + p)
+				uni.showToast({ title: '图片读取失败', icon: 'none' })
+				return
+			}
+			if (b64.length === 0) {
+				uni.showToast({ title: '图片读取失败', icon: 'none' })
+				return
+			}
+			const mime = mimeOf(p)
+			files.push({
+				name: 'photo' + (i + 1).toString() + (mime === 'image/png' ? '.png' : (mime === 'image/webp' ? '.webp' : '.jpg')),
+				mime: mime,
+				data: b64
+			})
+		}
+
+		const base = uni.getAppBaseInfo()
+		const dev = uni.getDeviceInfo()
+		const payload: UTSJSONObject = {
+			content: text,
+			deviceId: deviceId(),
+			versionName: base.appVersion ?? '',
+			versionCode: parseInt(base.appVersionCode ?? '0') || 0,
+			deviceModel: dev.deviceModel,
+			osVersion: (dev.osName ?? '') + ' ' + (dev.osVersion ?? ''),
+			attachLog: withLogs.value,
+			logContent: withLogs.value ? dumpLogs() : '',
+			files: files
+		}
+
+		submitting.value = true
+		logI('FB', '提交反馈, 附件 ' + files.length.toString() + ' 张')
+		uni.request({
+			url: API_URL,
+			method: 'POST',
+			data: payload,
+			header: { 'Content-Type': 'application/json' },
+			timeout: 20000,
+			success: (r) => {
+				const obj = r.data as UTSJSONObject
+				const ok = obj.getBoolean('ok') ?? false
+				if (r.statusCode === 200 && ok) {
+					logI('FB', '反馈已提交')
+					uni.showToast({ title: '已提交', icon: 'success' })
+					setTimeout(() => {
+						uni.navigateBack()
+					}, 800)
+				} else {
+					const code = obj.getString('error') ?? 'SERVER_ERROR'
+					logE('FB', '提交失败: ' + code)
+					toastErr(code)
+				}
+			},
+			fail: () => {
+				logE('FB', '网络失败')
+				uni.showToast({ title: '网络异常', icon: 'none' })
+			},
+			complete: () => {
+				submitting.value = false
+			}
+		})
 	}
 
 	/** 开启前告知：日志含定位地址，用户确认才附带 */
@@ -113,6 +262,12 @@
 		flex: 1;
 	}
 
+	.row-count {
+		color: #B0B3B8;
+		font-size: 14px;
+		margin-right: 8px;
+	}
+
 	.row-arrow {
 		width: 16px;
 		height: 16px;
@@ -122,6 +277,39 @@
 		background-color: #F5F6F7;
 	}
 
+	.thumbs {
+		flex-direction: row;
+		flex-wrap: wrap;
+		padding: 0 16px 6px 44px;
+	}
+
+	.thumb-box {
+		width: 64px;
+		height: 64px;
+		margin: 0 10px 8px 0;
+	}
+
+	.thumb {
+		width: 64px;
+		height: 64px;
+		border-radius: 8px;
+		background-color: #F5F6F7;
+	}
+
+	.thumb-x {
+		position: absolute;
+		right: -6px;
+		top: -6px;
+		width: 18px;
+		height: 18px;
+		line-height: 18px;
+		text-align: center;
+		border-radius: 9px;
+		background-color: #333333;
+		color: #FFFFFF;
+		font-size: 11px;
+	}
+
 	.submit {
 		margin: 16px;
 		height: 44px;
@@ -129,6 +317,10 @@
 		background-color: #4A9EFF;
 		align-items: center;
 		justify-content: center;
+	}
+
+	.submit-disabled {
+		background-color: #A8CFFF;
 	}
 
 	.submit-t {
