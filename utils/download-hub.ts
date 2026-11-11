@@ -94,7 +94,8 @@ export function startDownload(info: UpdateInfo): void {
 	task = t
 	if (t != null) {
 		t.onProgressUpdate((p) => {
-			dlPercent.value = p.progress
+			// 百分比只保留一位小数，界面上不需要更细的精度
+			dlPercent.value = Math.round(p.progress * 10) / 10
 			dlSizeText.value = mb(p.totalBytesWritten) + ' / ' + mb(p.totalBytesExpectedToWrite) + ' MB'
 			const now = Date.now()
 			const dt = now - lastMs

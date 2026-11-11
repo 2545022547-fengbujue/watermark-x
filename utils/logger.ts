@@ -43,6 +43,27 @@ function fmt(e: LogEntry): string {
 	return '[' + e.t + '][' + e.lv + '][' + e.tag + '] ' + e.msg
 }
 
+/**
+ * 清洗恢复出来的历史行。
+ *
+ * 旧版持久化把「已格式化的文本行」当消息再存一次，于是每重启一轮，
+ * 行首就多套一个空格式头 `[][I][] ` —— 在手机上看着就是一串方块。
+ * 这里把历史遗留的嵌套头剥掉，只留真正的内容。
+ */
+function cleanRestored(raw: string): string {
+	let s = raw == null ? '' : raw.toString()
+	// 只剥「空时间+空标签」的格式头 `[][I][] `（8 个字符），正常行不动
+	while (s.length > 8 && /^\[\]\[[IWED]\]\[\] /.test(s)) {
+		s = s.substring(8)
+	}
+	return s
+}
+
+function str(v: any): string {
+	if (v == null) return ''
+	return v.toString()
+}
+
 function push(lv: LogLevel, tag: string, msg: string): void {
 	try {
 		const e = { t: nowText(), lv: lv, tag: tag, msg: msg } as LogEntry
@@ -83,7 +104,7 @@ export function loadPersisted(): void {
 				const sep = { t: nowText(), lv: 'I' as LogLevel, tag: 'NEXT', msg: '↑ 上次会话日志（' + (list as any).length + ' 条）' } as LogEntry
 				logs.push(sep)
 				for (let i = 0; i < (list as any).length; i++) {
-					const e = { t: '', lv: 'I' as LogLevel, tag: '', msg: list[i] } as LogEntry
+					const e = { t: '', lv: 'I' as LogLevel, tag: '', msg: cleanRestored(list[i]) } as LogEntry
 					logs.push(e)
 				}
 			}
@@ -139,7 +160,10 @@ export function persist(): void {
 		const arr: string[] = []
 		const start = logs.length > MAX_PERSIST ? logs.length - MAX_PERSIST : 0
 		for (let i = start; i < logs.length; i++) {
-			arr.push(fmt(logs[i]))
+			const e = logs[i]
+			// t 为空表示这条是上次会话恢复出来的原文，直接存内容本身；
+			// 若再包一层 fmt 就会产生 `[][I][] ` 空格式头，重启一次多一层。
+			arr.push(e.t.length === 0 ? e.msg : fmt(e))
 		}
 		uni.setStorageSync('wmx_logs', arr)
 	} catch (err) {

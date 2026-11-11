@@ -3,7 +3,7 @@
 		<!-- 取景区 -->
 		<view class="stage">
 			<!-- 默认不显示预览：留一个淡化的相机轮廓，用形状说明这里是拍照区 -->
-			<view v-if="photo.length === 0 && camMode === 'system'" class="stage-empty">
+			<view v-if="photo.length === 0 && camMode !== 'inapp'" class="stage-empty">
 				<view class="ghost-cam">
 					<view class="ghost-lens"></view>
 				</view>
@@ -1052,11 +1052,13 @@
 
 	/** 系统相机 / 软件取景 切换 */
 	function toggleCamMode(): void {
-		logI('CAMDIAG', '切模式 前=' + camMode.value + ' busy=' + (busy.value ? '1' : '0'))
-		camMode.value = camMode.value === 'system' ? 'inapp' : 'system'
+		const isInapp = camMode.value === 'inapp'
+		logI('CAMDIAG', '切模式 当前=' + camMode.value + ' type=' + typeof camMode.value + ' isInapp=' + (isInapp ? '1' : '0') + ' busy=' + (busy.value ? '1' : '0'))
+		camMode.value = isInapp ? 'system' : 'inapp'
 		setTimeout(() => measureStage(), 150)
 		applyVolKey()
-		toast(camMode.value === 'inapp' ? '软件相机：开' : '系统相机：开')
+		// 切换到哪个模式直接由上面的判定得出，不再二次读值比较
+		toast(isInapp ? '系统相机：开' : '软件相机：开')
 	}
 
 	function onCamError(e: any): void {
@@ -1468,13 +1470,18 @@
 
 	/** 快门：默认交给系统相机，辅助模式才用软件取景 */
 	function shoot(): void {
-		// 诊断：按快门那一刻的关键状态（只记录，不改变流程）
-		logI('CAMDIAG', '快门按下 mode=' + camMode.value + ' busy=' + (busy.value ? '1' : '0') + ' timer=' + timerMode.value)
+		// 诊断：把值本身、类型也记下来，便于排查「比较失配」这类问题
+		const mode = camMode.value
+		// 判断口径：默认走系统相机，只有明确处于软件取景才走软件快门。
+		// 早期用 === 'system' 的写法在真机上出现过「值打印是 system 但比较为假」，
+		// 导致系统相机模式下点快门走进了软件快门（提示相机未就绪）。
+		const isSystem = !(mode === 'inapp')
+		logI('CAMDIAG', '快门 mode=' + mode + ' type=' + typeof mode + ' isSystem=' + (isSystem ? '1' : '0') + ' busy=' + (busy.value ? '1' : '0') + ' timer=' + timerMode.value)
 		if (busy.value) {
 			logW('CAMDIAG', '快门被 busy 拦住（上一个操作未回调）')
 			return
 		}
-		if (camMode.value === 'system') {
+		if (isSystem) {
 			// 第一次调系统相机前说明一下，勾过「不再提醒」就直接开
 			if (tipDismissed.value) {
 				pickBySystemCamera()
