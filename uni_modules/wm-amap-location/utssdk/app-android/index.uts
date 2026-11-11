@@ -22,7 +22,13 @@ import Paint from 'android.graphics.Paint'
 import RectF from 'android.graphics.RectF'
 import Matrix from 'android.graphics.Matrix'
 import Color from 'android.graphics.Color'
+import MediaStore from 'android.provider.MediaStore'
+import ContentValues from 'android.content.ContentValues'
+import Build from 'android.os.Build'
+import Environment from 'android.os.Environment'
+import JFile from 'java.io.File'
 import FileOutputStream from 'java.io.FileOutputStream'
+import FileInputStream from 'java.io.FileInputStream'
 import System from 'java.lang.System'
 import View from 'android.view.View'
 import KeyEvent from 'android.view.KeyEvent'
@@ -239,6 +245,61 @@ export function writeExif(filePath: string, timeOriginal: string, lat: number, l
 	}
 }
 
+/**
+ * 原生插入系统相册（MediaStore）。为什么不用 uni.saveImageToPhotosAlbum：
+ * 它把缓存目录里的 jpg 经 MIUI 图库导入后会被改名为「毫秒_毫秒.png」——PNG 容器
+ * 不载 JPEG 的 EXIF，小米相册「详情」里时间/GPS 全空（2026-11-11 实测）。
+ * 这里用 MediaStore 原样复制字节，EXIF 完整保留；文件名按拍摄时间命名。
+ * 落点 DCIM/Camera（与其他相机一致的目录）。
+ */
+export function saveToGallery(filePath: string, displayName: string, callback: ExifCallback): void {
+	const deliver = (res: ExifResult) => {
+		UTSAndroid.getDispatcher("main").async(function (_) {
+			callback(res)
+		}, null)
+	}
+	try {
+		const resolver = UTSAndroid.getAppContext()!.getContentResolver()
+		const values = new ContentValues()
+		values.put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+		values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+		if (Build.VERSION.SDK_INT >= 29) {
+			values.put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/Camera")
+		} else {
+			const dirPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM).getAbsolutePath() + "/Camera/"
+			const dir = new JFile(dirPath)
+			if (!dir.exists()) {
+				dir.mkdirs()
+			}
+			values.put(MediaStore.Images.Media.DATA, dirPath + displayName)
+		}
+		const uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+		if (uri == null) {
+			deliver({ ok: false, msg: '相册条目创建失败' } as ExifResult)
+			return
+		}
+		const input = new FileInputStream(filePath)
+		const output = resolver.openOutputStream(uri)
+		if (output == null) {
+			input.close()
+			deliver({ ok: false, msg: '相册输出流打开失败' } as ExifResult)
+			return
+		}
+		const buf = new ByteArray(16384)
+		let n = input.read(buf)
+		while (n > 0) {
+			output.write(buf, 0, n)
+			n = input.read(buf)
+		}
+		output.flush()
+		output.close()
+		input.close()
+		deliver({ ok: true, msg: '' } as ExifResult)
+	} catch (e: Exception) {
+		deliver({ ok: false, msg: '保存到相册失败: ' + e.message } as ExifResult)
+	}
+}
+
 // ---------------- 原生水印合成（2026-11-10 新增，逆向文档 9.0「进阶」档） ----------------
 // 痛根：save() 对屏幕上的成品块 takeSnapshot，4000x3000 的照片被缩到屏幕尺寸再截，
 // 像素损失 90%+。本函数把水印直接画进原图分辨率的 Bitmap，一次 JPEG 编码，画质不再缩水。
@@ -374,10 +435,9 @@ function doComposeWatermark(srcPath: string, specJson: string): ComposeResult {
 		const headTop = imgH - spec.padBottom - blockH
 		const x0 = spec.padLeft
 
-		// 文字画笔：白、抗锯齿、投影（竖线不用投影，单独一支笔）
+		// 文字画笔：白、抗锯齿（阴影层在部分机型渲染成块状黑底，用户 2026-11-11 定案去掉）
 		const paint = new Paint(Paint.ANTI_ALIAS_FLAG)
 		paint.setColor(Color.WHITE)
-		paint.setShadowLayer(spec.shadowR.toFloat(), spec.shadowDx.toFloat(), spec.shadowDy.toFloat(), 0x8C000000.toInt())
 
 		// 3.1 时间（加粗，等同 CSS font-weight: bold）
 		paint.setTextSize(spec.timeFont.toFloat())

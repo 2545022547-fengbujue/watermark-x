@@ -253,7 +253,7 @@
 	import { promptUpdateManual } from '../../utils/updater'
 	import { dlVisible, dlPercent, dlSizeText, dlSpeedText, cancelDownload, runInBackground } from '../../utils/download-hub'
 	// #ifdef APP-ANDROID
-	import { writeExif, composeWatermark, ComposeSpec, focusAt, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
+	import { writeExif, composeWatermark, saveToGallery, ComposeSpec, focusAt, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
 	// #endif
 
 	const SIZE_MAP = new Map<string, number>([
@@ -1845,17 +1845,18 @@
 	}
 
 	function saveToAlbum(path: string): void {
-		uni.saveImageToPhotosAlbum({
-			filePath: path,
-			success: () => {
-				uni.hideLoading()
-				saving.value = false
+		// 走原生 MediaStore：字节原样入库（EXIF 保留），文件名按拍摄时间；
+		// uni.saveImageToPhotosAlbum 会被 MIUI 导入成 png，丢时间/GPS（2026-11-11 实测）
+		const exifTime = formatExifTime(now.value)
+		const displayName = 'WMX_' + exifTime.split(':').join('').split(' ').join('_') + '.jpg'
+		saveToGallery(path, displayName, (r) => {
+			uni.hideLoading()
+			saving.value = false
+			if (r.ok) {
+				logI('SAVE', '已入相册: ' + displayName)
 				uni.showToast({ title: '已保存到相册', icon: 'success' })
-			},
-			fail: (e) => {
-				uni.hideLoading()
-				saving.value = false
-				uni.showModal({ title: '保存失败', content: e.errMsg, showCancel: false })
+			} else {
+				uni.showModal({ title: '保存失败', content: r.msg, showCancel: false })
 			}
 		})
 	}
