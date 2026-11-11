@@ -38,7 +38,6 @@ function str(v: any): string {
 
 /** 最近一次检测失败的原因（空字符串=没有失败）；手动检测用它区分「已是最新」和「检查失败」 */
 let lastCheckError = ''
-
 export function getLastCheckError(): string {
 	return lastCheckError
 }
@@ -75,7 +74,7 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 				const body = res.data as any
 				if (body == null) {
 					logW('UPD', 'version.json 空响应 http=' + str(res.statusCode))
-					lastCheckError = '服务器返回空数据'
+					lastCheckError = '服务器异常'
 					resolve(null)
 					return
 				}
@@ -86,7 +85,7 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 						data = JSON.parse(body as string)
 					} catch (e) {
 						logW('UPD', 'version.json 解析失败')
-						lastCheckError = '版本信息解析失败'
+						lastCheckError = '服务器异常'
 						resolve(null)
 						return
 					}
@@ -100,7 +99,7 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 				const downloadUrl = str(data.url)
 				if (downloadUrl.length === 0) {
 					logW('UPD', '远端 url 为空')
-					lastCheckError = '版本信息缺少下载地址'
+					lastCheckError = '服务器异常'
 					resolve(null)
 					return
 				}
@@ -139,21 +138,20 @@ export function promptUpdate(): void {
 
 /** 手动点「检测更新」：无论有没有新版本都给明确反馈 */
 export function promptUpdateManual(): void {
-	uni.showLoading({ title: '正在检查更新' })
+	uni.showLoading({ title: '检查中' })
 	checkUpdate().then((info) => {
 		uni.hideLoading()
 		if (info != null) {
 			showUpdateDialog(info)
 			return
 		}
-		// 区分「确实是最新」与「没查成」：后者提示原因，不要糊成「已是最新」
+		// 区分「确实是最新」与「没查成」：后者直接说原因，不糊成「已是最新」
 		const err = getLastCheckError()
 		if (err.length > 0) {
-			uni.showToast({ title: '检查失败：' + err, icon: 'none', duration: 2200 })
+			uni.showToast({ title: err, icon: 'none', duration: 1800 })
 			return
 		}
-		const v = str(uni.getAppBaseInfo().appVersion)
-		uni.showToast({ title: v.length > 0 ? '已是最新版本 ' + v : '已是最新版本', icon: 'none', duration: 1800 })
+		uni.showToast({ title: '当前已是最新版本', icon: 'none', duration: 1500 })
 	})
 }
 

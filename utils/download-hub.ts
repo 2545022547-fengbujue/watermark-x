@@ -46,14 +46,14 @@ export function cancelDownload(): void {
 	stopTask()
 	dlVisible.value = false
 	logI('UPD', '用户取消下载')
-	uni.showToast({ title: '已取消下载', icon: 'none' })
+	uni.showToast({ title: '已取消', icon: 'none', duration: 1200 })
 }
 
 /** 后台运行：只收弹层，下载继续，完成后照常拉起安装器 */
 export function runInBackground(): void {
 	dlVisible.value = false
 	logI('UPD', '下载转后台运行')
-	uni.showToast({ title: '继续在后台下载', icon: 'none' })
+	uni.showToast({ title: '后台下载中', icon: 'none', duration: 1200 })
 }
 
 /** 开始下载更新包（同一时间只允许一个任务） */
@@ -76,7 +76,7 @@ export function startDownload(info: UpdateInfo): void {
 			dlVisible.value = false
 			if (res.statusCode !== 200) {
 				logE('UPD', '下载失败 http=' + res.statusCode.toString())
-				uni.showToast({ title: '下载失败：HTTP ' + res.statusCode.toString(), icon: 'none' })
+				uni.showToast({ title: '下载失败', icon: 'none', duration: 1800 })
 				return
 			}
 			logI('UPD', '下载完成，拉起安装器')
@@ -86,9 +86,9 @@ export function startDownload(info: UpdateInfo): void {
 			task = null
 			dlVisible.value = false
 			if (aborted) return
-			const msg = err.errMsg != null ? err.errMsg : '网络异常'
+			const msg = err.errMsg != null ? err.errMsg : '未知错误'
 			logE('UPD', '下载失败: ' + msg)
-			uni.showToast({ title: '下载失败：' + msg, icon: 'none', duration: 2500 })
+			uni.showToast({ title: '下载失败', icon: 'none', duration: 1800 })
 		}
 	})
 	task = t
@@ -120,9 +120,9 @@ function install(filePath: string): void {
 			logE('UPD', '安装失败: ' + msg)
 			uni.showModal({
 				title: '安装未完成',
-				content: '如果系统询问"允许安装未知应用"，请允许后重试。错误信息：' + msg,
+				content: '请允许安装未知应用后重试',
 				showCancel: false,
-				confirmText: '知道了'
+				confirmText: '好'
 			})
 		}
 	})
