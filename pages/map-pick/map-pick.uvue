@@ -166,16 +166,21 @@
 
 	/** 点一条结果直接选中返回 */
 	function pick(p: PoiRow): void {
-		// 前置清洗（v3.1，1797 条高德真实语料验证）：先按旧逻辑组合并清洗，
-		// 清洗后 POI 主体（括号前部分）仍在串里出现 >= 2 次才算真重复；
-		// 此时按信息量二选一——base 去掉主体/括号后还有路名门牌（>= 4 字）用 base，
-		// 否则 name 的括号部分（分院/门店/校区）更准，用 name。
-		// 二选一的结果再过一遍 cleanAddress：base 自带的步行导航括号等噪音也要剥掉。
+		// 前置清洗（v3.2，1797 条高德真实语料 + 福州市中医院两院区 17 条专项验证）：
+		// 1) 先按旧逻辑组合并清洗；
+		// 2) 清洗后 POI 主体仍出现 >= 2 次才算真重复。主体匹配放宽：
+		//    高德 address 常省略「福州市」前缀（写「中医院鼓楼院区…」），
+		//    所以 main（完整主体）与 main2（去「福州市」前缀）任一在串里出现 >= 2 次都算；
+		// 3) 此时按信息量二选一——base 去掉主体/括号后还有路名门牌（>= 4 字）用 base，
+		//    否则 name 更准用 name；结果统一再过一遍 cleanAddress 剥导航括号等噪音。
 		const naive = cleanAddress(oldCombine(p.address, p.name))
+		const main = nameMain(p.name)
+		const main2 = main.indexOf('福州市') === 0 ? main.substring(3) : main
+		const trigger = mainCount(naive, p.name) >= 2 || (main2.length >= 4 && countIn(naive, main2) >= 2)
 		let full = naive
-		if (mainCount(naive, p.name) >= 2) {
-			const main = nameMain(p.name)
-			const rest = baseStrip(p.address, main)
+		if (trigger) {
+			const probe = countIn(p.address, main) >= 1 ? main : main2
+			const rest = baseStrip(p.address, probe)
 			full = rest.length >= 4 ? cleanAddress(p.address) : cleanAddress(p.name)
 		}
 		mapPick.address = full
@@ -184,6 +189,20 @@
 		mapPick.lon = p.lon
 		mapPick.has = true
 		uni.navigateBack()
+	}
+
+	/** 子串在串里出现的次数 */
+	function countIn(s: string, sub: string): number {
+		if (sub.length === 0) return 0
+		let count = 0
+		let idx = 0
+		while (true) {
+			const f = s.indexOf(sub, idx)
+			if (f < 0) break
+			count++
+			idx = f + sub.length
+		}
+		return count
 	}
 
 	/** POI 名去掉括号部分后的主体，如「福建医科大学（北门）」->「福建医科大学」 */
