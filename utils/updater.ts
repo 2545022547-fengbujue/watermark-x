@@ -21,6 +21,7 @@
 const UPDATE_BASE = 'https://tencent-yunkaifa2026-d4a512fd020-1409644358.tcloudbaseapp.com/wmx'
 
 import { logI, logW, logE } from './logger'
+import { startDownload } from './download-hub'
 
 export type UpdateInfo = {
 	versionName: string
@@ -110,47 +111,9 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 	})
 }
 
-/** 下载 APK 并拉起系统安装器 */
+/** 下载 APK 并拉起系统安装器（进度 UI 由 download-hub 的状态驱动页面弹层） */
 export function downloadAndInstall(info: UpdateInfo): void {
-	logI('UPD', '开始下载: ' + info.url)
-	uni.showLoading({ title: '下载更新包' })
-	uni.downloadFile({
-		url: info.url,
-		timeout: 120000,
-		success: (res) => {
-			uni.hideLoading()
-			if (res.statusCode !== 200) {
-				logE('UPD', '下载失败 http=' + str(res.statusCode))
-				uni.showToast({ title: '下载失败：' + res.statusCode, icon: 'none' })
-				return
-			}
-			logI('UPD', '下载完成，拉起安装器')
-			uni.installApk({
-				filePath: res.tempFilePath,
-				success: (_res) => {
-					logI('UPD', '安装器已拉起')
-					// 安装器拉起后应用进入后台，无需额外提示
-				},
-				fail: (err) => {
-					// 常见失败：用户未授权"安装未知应用"，系统会引导，这里只提示
-					const msg = err.errMsg != null ? err.errMsg : '安装失败'
-					logE('UPD', '安装失败: ' + msg)
-					uni.showModal({
-						title: '安装未完成',
-						content: '如果系统询问"允许安装未知应用"，请允许后重试。错误信息：' + msg,
-						showCancel: false,
-						confirmText: '知道了'
-					})
-				}
-			})
-		},
-		fail: (err) => {
-			uni.hideLoading()
-			const msg = err.errMsg != null ? err.errMsg : '网络异常'
-			logE('UPD', '下载失败: ' + msg)
-			uni.showToast({ title: '下载失败：' + msg, icon: 'none' })
-		}
-	})
+	startDownload(info)
 }
 
 /** 启动时检测并弹窗（带 force 支持：force=true 时没有"下次再说"） */
