@@ -1,6 +1,7 @@
 <script setup>
 	import { promptUpdate } from './utils/updater'
 	import { loadPersisted, logI, persist } from './utils/logger'
+	import { cleanStaleApk } from './utils/download-hub'
 
 	// #ifdef APP-ANDROID || APP-HARMONY
 	let firstBackTime = 0
@@ -17,6 +18,9 @@
 		} catch (e) {
 			logI('APP', '启动（版本信息读取失败）')
 		}
+
+		// 覆盖安装后首次启动：上次下载的安装包已装完，立即删除（含历史泄漏的临时安装包）
+		cleanStaleApk()
 
 		// 启动 2 秒后检测更新（云端 version.json 比对 versionCode，弹窗确认后下载安装）
 		setTimeout(() => {

@@ -7,13 +7,21 @@ import type { UpdateInfo } from './updater'
  * 放在独立模块是因为「启动自动检测」和「手动点检测」两条入口都要用同一套 UI。
  *
  * 交互参考主流应用更新器：进度条 + 已下载/总大小 + 速度，另有「后台运行」和「取消」。
- * timeout 取 4 分钟——25MB 在 100-300KB/s 的手机网络下约 1.5-4 分钟，超时太短会误杀，
- * 太长则用户干等无反馈。
+ * timeout 取 8 分钟——25MB 在 100-300KB/s 的手机网络下约 1.5-8 分钟，
+ * 4 分钟实测不够（1.1.2 发版时用户下载超时失败），太短会误杀。
+ *
+ * 下载落盘（2026-11-15 修存储膨胀）：必须指定 filePath 固定到
+ * USER_DATA_PATH/updater/update.apk。不指定时 uni.downloadFile 落到内部临时目录且
+ * 安装后永不清理——每次更新残留 ~25MB，十几轮更新累计数百 MB（用户实测缓存 548MB）。
+ * 固定路径 = 覆盖式下载，天然不累积；下载前再清一次目录兜底失败残片。
  */
 export const dlVisible = ref(false)
 export const dlPercent = ref(0)
 export const dlSizeText = ref('')
 export const dlSpeedText = ref('')
+
+const APK_DIR = uni.env.USER_DATA_PATH + '/updater'
+const APK_PATH = APK_DIR + '/update.apk'
 
 let task: DownloadTask | null = null
 let aborted = false
@@ -66,11 +74,13 @@ export function startDownload(info: UpdateInfo): void {
 	dlSpeedText.value = ''
 	lastMs = Date.now()
 	lastBytes = 0
+	cleanStaleApk()
 	logI('UPD', '开始下载: ' + info.url)
 
 	const t = uni.downloadFile({
 		url: info.url,
-		timeout: 240000,
+		filePath: APK_PATH,
+		timeout: 480000,
 		success: (res) => {
 			task = null
 			dlVisible.value = false
@@ -106,6 +116,49 @@ export function startDownload(info: UpdateInfo): void {
 				lastBytes = p.totalBytesWritten
 			}
 		})
+	}
+}
+
+/**
+ * 清理更新残留 APK。
+ *
+ * 触发时机（用户 2026-11-15 要求「安装完即删」的落地方式）：
+ * 1. 新版本首次启动（App onLaunch）——覆盖安装必然重启应用，此刻上次下载的
+ *    安装包已装完，立即删除（安装器读文件期间物理上不能删，这是最早可靠时机）；
+ * 2. 每次开始下载前——兜底清理失败残片。
+ * 同时扫描 TEMP_PATH 顶层的 *.apk（老版本不指定 filePath 时 downloadFile 的
+ * 历史泄漏落点），把升级前积攒的几百 MB 旧包一并回收。
+ */
+export function cleanStaleApk(): void {
+	const fsm = uni.getFileSystemManager()
+	// 1) 固定下载目录：全清（固定路径覆盖式下载，目录里只可能有失败残片）
+	try {
+		const names = fsm.readdirSync(APK_DIR)
+		for (const name of names) {
+			try {
+				fsm.unlinkSync(APK_DIR + '/' + name)
+			} catch (e) {
+				// 单个文件删除失败不阻塞
+			}
+		}
+		if (names.length > 0) logI('UPD', '已清理更新残留 ' + names.length + ' 项')
+	} catch (e) {
+		// 目录不存在 = 无残留，正常
+	}
+	// 2) 临时目录顶层的历史安装包（1.1.2 及以前不指定 filePath 的下载落点）
+	try {
+		const names = fsm.readdirSync(uni.env.TEMP_PATH)
+		for (const name of names) {
+			if (name.endsWith('.apk')) {
+				try {
+					fsm.unlinkSync(uni.env.TEMP_PATH + '/' + name)
+				} catch (e) {
+					// 删除失败不阻塞
+				}
+			}
+		}
+	} catch (e) {
+		// 临时目录不可访问时忽略（历史残片由系统「清除缓存」兜底）
 	}
 }
 
