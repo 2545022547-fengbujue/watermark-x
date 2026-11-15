@@ -51,7 +51,7 @@
 		{
 			"path": "pages/feedback/survey",
 			"style": {
-				"navigationBarTitleText": "问卷反馈",
+				"navigationBarTitleText": "问题反馈",
 				"navigationBarBackgroundColor": "#FFFFFF",
 				"navigationBarTextStyle": "black",
 				"backgroundColor": "#FFFFFF"

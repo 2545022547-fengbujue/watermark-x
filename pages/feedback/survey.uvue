@@ -1,10 +1,10 @@
 <template>
-	<web-view class="wb" :src="url"></web-view>
+	<web-view class="wb" :src="url" @load="onWvLoad" @error="onWvError"></web-view>
 </template>
 
 <script setup lang="ts">
 	/**
-	 * 问卷承载页：链接由反馈页传入（腾讯问卷创建后回填反馈页的 SURVEY_URL）。
+	 * 问卷承载页：链接由设置页传入（腾讯问卷），原生导航栏+加载态，观感贴近原生反馈页。
 	 */
 	const url = ref('')
 
@@ -12,10 +12,20 @@
 		const raw = opts != null ? opts['url'] : null
 		if (raw != null && raw.length > 0) {
 			url.value = decodeURIComponent(raw)
+			uni.showLoading({ title: '加载中' })
 		} else {
 			url.value = ''
 		}
 	})
+
+	function onWvLoad(e: UniWebViewLoadEvent): void {
+		uni.hideLoading()
+	}
+
+	function onWvError(e: UniWebViewErrorEvent): void {
+		uni.hideLoading()
+		uni.showToast({ title: '加载失败，请检查网络', icon: 'none' })
+	}
 </script>
 
 <style>

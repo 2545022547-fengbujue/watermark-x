@@ -53,7 +53,7 @@
 	}
 
 	function onFeedback(): void {
-		uni.navigateTo({ url: '/pages/feedback/feedback' })
+		uni.navigateTo({ url: '/pages/feedback/survey?url=' + encodeURIComponent('https://wj.qq.com/s2/28690624/cudh/') })
 	}
 </script>
 
