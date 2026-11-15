@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { logI, logW, logE } from './logger'
 import type { UpdateInfo } from './updater'
+import { updateDownloadNotification, cancelDownloadNotification } from '../uni_modules/wm-amap-location'
 
 /**
  * 更新包下载：状态与任务都集中在这里，页面只负责渲染进度弹层。
@@ -53,6 +54,7 @@ export function cancelDownload(): void {
 	aborted = true
 	stopTask()
 	dlVisible.value = false
+	cancelDownloadNotification()
 	logI('UPD', '用户取消下载')
 	uni.showToast({ title: '已取消', icon: 'none', duration: 1200 })
 }
@@ -77,6 +79,18 @@ export function startDownload(info: UpdateInfo): void {
 	cleanStaleApk()
 	logI('UPD', '开始下载: ' + info.url)
 
+	// 通知栏进度条是「后台运行」的唯一可见入口。已授权时系统不弹框、零打扰；
+	// 首次下载会请求一次 POST_NOTIFICATIONS（Android 13+ 必需），拒绝不阻塞下载
+	uni.requestSystemPermission({
+		permissions: ['android.permission.POST_NOTIFICATIONS'],
+		success: (res) => {
+			logI('UPD', '通知权限 granted=' + res.grantedList.length.toString())
+		},
+		fail: (_err) => {
+			logW('UPD', '通知权限请求失败')
+		}
+	})
+
 	const t = uni.downloadFile({
 		url: info.url,
 		filePath: APK_PATH,
@@ -84,6 +98,7 @@ export function startDownload(info: UpdateInfo): void {
 		success: (res) => {
 			task = null
 			dlVisible.value = false
+			cancelDownloadNotification()
 			if (res.statusCode !== 200) {
 				logE('UPD', '下载失败 http=' + res.statusCode.toString())
 				uni.showToast({ title: '下载失败', icon: 'none', duration: 1800 })
@@ -95,6 +110,7 @@ export function startDownload(info: UpdateInfo): void {
 		fail: (err) => {
 			task = null
 			dlVisible.value = false
+			cancelDownloadNotification()
 			if (aborted) return
 			const msg = err.errMsg != null ? err.errMsg : '未知错误'
 			logE('UPD', '下载失败: ' + msg)
@@ -114,6 +130,8 @@ export function startDownload(info: UpdateInfo): void {
 				if (kbps > 0) dlSpeedText.value = Math.round(kbps).toString() + ' KB/s'
 				lastMs = now
 				lastBytes = p.totalBytesWritten
+				// 通知栏进度条 0.5s 一次节流更新（same id notify = 原位刷新）
+				updateDownloadNotification(p.progress, dlSizeText.value)
 			}
 		})
 	}

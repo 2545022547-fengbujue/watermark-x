@@ -188,28 +188,8 @@
 		</view>
 		<!-- 快门闪白反馈：拍照瞬间全屏白一下再 150ms 渐隐（仅软件取景触发） -->
 		<view v-if="flashFx" class="flash-fx" :class="{ fade: flashFade }"></view>
-		<!-- 更新包下载进度：可后台运行或取消 -->
-		<view v-if="dlVisible" class="dl-mask">
-			<view class="dl-card">
-				<text class="dl-title">正在下载更新包</text>
-				<view class="dl-track">
-					<view class="dl-fill" :style="'width:' + dlPercent + '%'"></view>
-				</view>
-				<view class="dl-meta-row">
-					<text class="dl-meta">{{ dlPercent }}%</text>
-					<text class="dl-meta">{{ dlSizeText }}</text>
-					<text class="dl-meta">{{ dlSpeedText }}</text>
-				</view>
-				<view class="dl-btns">
-					<view class="dl-btn" hover-class="btn-hover" @click="runInBackground">
-						<text class="dl-btn-t">后台运行</text>
-					</view>
-					<view class="dl-btn" hover-class="btn-hover" @click="cancelDownload">
-						<text class="dl-btn-t">取消</text>
-					</view>
-				</view>
-			</view>
-		</view>
+		<!-- 更新包下载进度：全局弹层组件（设置页发起的下载同样可见） -->
+		<dl-overlay />
 		<!-- 定时拍摄倒计时：点任意处取消 -->
 		<view v-if="countdown > 0" class="cd-mask" @click="cancelCountdown">
 			<text class="cd-num">{{ countdown }}</text>
@@ -245,7 +225,6 @@
 	import { locate, gcj2wgs } from '../../utils/geo'
 	import { takeMapPick } from '../../utils/store'
 	import { logI, logW, logE } from '../../utils/logger'
-	import { dlVisible, dlPercent, dlSizeText, dlSpeedText, cancelDownload, runInBackground } from '../../utils/download-hub'
 	// #ifdef APP-ANDROID
 	import { writeExif, composeWatermark, saveToGallery, ComposeSpec, focusAt, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
 	// #endif
@@ -2277,77 +2256,6 @@
 	}
 
 	/* 快门闪白层：白一下再渐隐。transition 写在基础态，class 切换时才会动起来 */
-	/* 更新包下载进度弹层 */
-	.dl-mask {
-		position: fixed;
-		left: 0;
-		top: 0;
-		right: 0;
-		bottom: 0;
-		background-color: rgba(0, 0, 0, 0.6);
-		align-items: center;
-		justify-content: center;
-	}
-
-	.dl-card {
-		width: 300px;
-		background-color: #17171c;
-		border-radius: 16px;
-		padding: 20px;
-	}
-
-	.dl-title {
-		font-size: 15px;
-		color: #ffffff;
-	}
-
-	.dl-track {
-		height: 6px;
-		background-color: #2a2a32;
-		border-radius: 3px;
-		margin-top: 16px;
-	}
-
-	.dl-fill {
-		height: 6px;
-		background-color: #00d4ff;
-		border-radius: 3px;
-	}
-
-	.dl-meta-row {
-		flex-direction: row;
-		justify-content: space-between;
-		margin-top: 8px;
-	}
-
-	.dl-meta {
-		font-size: 11px;
-		color: #85858f;
-	}
-
-	.dl-btns {
-		flex-direction: row;
-		margin-top: 18px;
-	}
-
-	.dl-btn {
-		flex: 1;
-		height: 40px;
-		border-radius: 20px;
-		border-width: 1px;
-		border-style: solid;
-		border-color: #2a2a32;
-		align-items: center;
-		justify-content: center;
-		margin-left: 6px;
-		margin-right: 6px;
-	}
-
-	.dl-btn-t {
-		font-size: 13px;
-		color: #e6e6ea;
-	}
-
 	.flash-fx {
 		position: fixed;
 		left: 0;

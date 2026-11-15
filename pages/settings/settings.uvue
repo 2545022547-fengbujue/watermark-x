@@ -23,6 +23,8 @@
 			<text class="row-title">问题反馈</text>
 			<image class="row-arrow" src="/static/icons/settings/chevron-right.svg"></image>
 		</view>
+		<!-- 下载进度弹层（全局组件）：设置页发起的更新下载就地可见 -->
+		<dl-overlay />
 	</view>
 </template>
 
@@ -53,7 +55,7 @@
 	}
 
 	function onFeedback(): void {
-		uni.navigateTo({ url: '/pages/feedback/survey?url=' + encodeURIComponent('https://wj.qq.com/s2/28690624/cudh/') })
+		uni.navigateTo({ url: '/pages/feedback/survey' })
 	}
 </script>
 

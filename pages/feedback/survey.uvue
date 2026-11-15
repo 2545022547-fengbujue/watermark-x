@@ -1,29 +1,51 @@
 <template>
-	<web-view class="wb" :src="url" @load="onWvLoad" @error="onWvError"></web-view>
+	<web-view class="wb" :src="url" @loading="onWvLoading" @load="onWvLoad" @error="onWvError"></web-view>
 </template>
 
 <script setup lang="ts">
 	/**
-	 * 问卷承载页：链接由设置页传入（腾讯问卷），原生导航栏+加载态，观感贴近原生反馈页。
+	 * 问卷承载页（腾讯问卷），原生导航栏+加载态，观感贴近原生反馈页。
+	 *
+	 * 注意：web-view 的 src 必须在组件创建前就是完整值，因此问卷地址直接写死在这里，
+	 * 不经页面参数传入（传参链路曾导致 src 为空、加载事件全不触发、loading 永久卡住）。
+	 * 换问卷时改这一处即可。
 	 */
-	const url = ref('')
+	import { logI, logW, logE } from '../../utils/logger'
 
-	onLoad((opts: OnLoadOptions) => {
-		const raw = opts != null ? opts['url'] : null
-		if (raw != null && raw.length > 0) {
-			url.value = decodeURIComponent(raw)
-			uni.showLoading({ title: '加载中' })
-		} else {
-			url.value = ''
-		}
+	const SURVEY_URL = 'https://wj.qq.com/s2/28690624/cudh/'
+	const url = ref(SURVEY_URL)
+
+	// load/error 任一回调后置 true，超时兜底只在两者都没来时触发
+	let loadSettled = false
+
+	onLoad(() => {
+		uni.showLoading({ title: '加载中' })
+		logI('SURVEY', '开始加载问卷')
+		setTimeout(() => {
+			if (!loadSettled) {
+				uni.hideLoading()
+				logW('SURVEY', '15s 内 load/error 均未回调')
+				uni.showToast({ title: '加载超时，请检查网络', icon: 'none' })
+			}
+		}, 15000)
 	})
 
+	function onWvLoading(e: UniWebViewLoadingEvent): void {
+		const src = e.detail != null && e.detail.src != null ? e.detail.src : ''
+		logI('SURVEY', '开始加载: ' + src)
+	}
+
 	function onWvLoad(e: UniWebViewLoadEvent): void {
+		loadSettled = true
 		uni.hideLoading()
+		logI('SURVEY', '加载完成')
 	}
 
 	function onWvError(e: UniWebViewErrorEvent): void {
+		loadSettled = true
 		uni.hideLoading()
+		const msg = e.detail != null && e.detail.errMsg != null ? e.detail.errMsg : '未知'
+		logE('SURVEY', '加载失败: ' + msg)
 		uni.showToast({ title: '加载失败，请检查网络', icon: 'none' })
 	}
 </script>

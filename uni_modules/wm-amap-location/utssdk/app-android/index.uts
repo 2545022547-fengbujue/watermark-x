@@ -24,6 +24,10 @@ import Matrix from 'android.graphics.Matrix'
 import Color from 'android.graphics.Color'
 import MediaStore from 'android.provider.MediaStore'
 import ContentValues from 'android.content.ContentValues'
+import Context from 'android.content.Context'
+import NotificationManager from 'android.app.NotificationManager'
+import NotificationChannel from 'android.app.NotificationChannel'
+import NotificationCompat from 'androidx.core.app.NotificationCompat'
 import Build from 'android.os.Build'
 import Environment from 'android.os.Environment'
 import JFile from 'java.io.File'
@@ -812,4 +816,43 @@ export function enableVolumeShutter(enable: boolean, onKey: VolumeKeyCallback): 
 		volumeKeyCb = null
 		logI('CAMCTL', '音量键快门已关闭')
 	}
+}
+
+/**
+ * 更新下载的系统通知（通知栏常驻进度条）。「后台运行」时页面弹层已隐藏，
+ * 通知是后台进度的唯一可见入口。Android 13+ 通知权限由页面层用
+ * uni.requestSystemPermission 申请；本侧只检查 areNotificationsEnabled，
+ * 未授权静默跳过（弹层仍在，不阻塞下载）。
+ */
+const DL_NOTI_CHANNEL = 'wmx_update'
+const DL_NOTI_ID = 1001
+
+function dlNotificationManager(): NotificationManager | null {
+	const ctx = UTSAndroid.getAppContext()
+	if (ctx == null) return null
+	return ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+}
+
+export function updateDownloadNotification(percent: number, text: string): void {
+	const nm = dlNotificationManager()
+	if (nm == null || !nm.areNotificationsEnabled()) return
+	if (Build.VERSION.SDK_INT >= 26) {
+		const ch = new NotificationChannel(DL_NOTI_CHANNEL, '更新下载', NotificationManager.IMPORTANCE_LOW)
+		nm.createNotificationChannel(ch)
+	}
+	const ctx = UTSAndroid.getAppContext()!
+	const b = new NotificationCompat.Builder(ctx, DL_NOTI_CHANNEL)
+	b.setSmallIcon(ctx.applicationInfo.icon)
+	b.setContentTitle('正在下载更新')
+	b.setContentText(text)
+	b.setProgress(100, percent.toInt(), false)
+	b.setOngoing(true)
+	b.setOnlyAlertOnce(true)
+	nm.notify(DL_NOTI_ID.toInt(), b.build())
+}
+
+export function cancelDownloadNotification(): void {
+	const nm = dlNotificationManager()
+	if (nm == null) return
+	nm.cancel(DL_NOTI_ID.toInt())
 }
