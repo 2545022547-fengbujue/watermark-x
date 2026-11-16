@@ -18,6 +18,13 @@
 			<switch :checked="softCam" background-color="#E5E6EB" activeBackgroundColor="#4A9EFF" @change="onSoftCamChange" />
 		</view>
 		<view class="divider"></view>
+		<view class="row" hover-class="row-hover" @click="onCleanCache">
+			<image class="row-icon" src="/static/icons/settings/trash-2.svg"></image>
+			<text class="row-title">清理缓存</text>
+			<text class="row-value">{{ cacheText }}</text>
+			<image class="row-arrow" src="/static/icons/settings/chevron-right.svg"></image>
+		</view>
+		<view class="divider"></view>
 		<view class="row" hover-class="row-hover" @click="onFeedback">
 			<image class="row-icon" src="/static/icons/settings/message-square.svg"></image>
 			<text class="row-title">问题反馈</text>
@@ -31,12 +38,31 @@
 <script setup lang="ts">
 	import { logI } from '../../utils/logger'
 	import { promptUpdateManual } from '../../utils/updater'
+	import { cacheBytes, cacheCount, refreshCacheStat, cleanCache } from '../../utils/download-hub'
 
 	/**
 	 * 软件相机开关。与首页共用存储键 camModeInapp（'1'=软件取景，'0'=系统相机），
 	 * 没有存储记录时默认开启；首页 onShow 时按存储值对齐，改完返回立即生效。
 	 */
 	const softCam = ref(uni.getStorageSync('camModeInapp') !== '0')
+
+	/** 更新包残留占用的展示文案：0 时显示「干净」，避免出现 0.0 MB */
+	const cacheText = computed((): string => {
+		if (cacheCount.value === 0) return '干净'
+		const kb = cacheBytes.value / 1024
+		const mbVal = cacheBytes.value / 1048576
+		if (mbVal >= 1) return mbVal.toFixed(1) + ' MB'
+		return kb.toFixed(0) + ' KB'
+	})
+
+	onLoad(() => {
+		refreshCacheStat()
+	})
+
+	function onCleanCache(): void {
+		cleanCache()
+		refreshCacheStat()
+	}
 
 	function onCheckUpdate(): void {
 		logI('UPD', '设置页手动检测更新')
@@ -86,6 +112,12 @@
 	.row-arrow {
 		width: 16px;
 		height: 16px;
+	}
+
+	.row-value {
+		font-size: 13px;
+		color: #86909C;
+		margin-right: 6px;
 	}
 
 	.row-hover {

@@ -11,8 +11,12 @@
 				<text class="dl-meta">{{ dlSizeText }}</text>
 				<text class="dl-meta">{{ dlSpeedText }}</text>
 			</view>
+			<text v-if="dlHint.length > 0" class="dl-hint">{{ dlHint }}</text>
 			<view class="dl-btns">
-				<view class="dl-btn" hover-class="btn-hover" @click="runInBackground">
+				<view v-if="dlStalled" class="dl-btn" hover-class="btn-hover" @click="downloadInBrowser">
+					<text class="dl-btn-t">浏览器下载</text>
+				</view>
+				<view v-else class="dl-btn" hover-class="btn-hover" @click="runInBackground">
 					<text class="dl-btn-t">后台运行</text>
 				</view>
 				<view class="dl-btn" hover-class="btn-hover" @click="cancelDownload">
@@ -24,7 +28,7 @@
 </template>
 
 <script setup lang="ts">
-	import { dlVisible, dlPercent, dlSizeText, dlSpeedText, cancelDownload, runInBackground } from '../../utils/download-hub'
+	import { dlVisible, dlPercent, dlSizeText, dlSpeedText, dlHint, dlStalled, cancelDownload, runInBackground, downloadInBrowser } from '../../utils/download-hub'
 </script>
 
 <style>
@@ -73,6 +77,12 @@
 	.dl-meta {
 		font-size: 11px;
 		color: #85858f;
+	}
+
+	.dl-hint {
+		font-size: 11px;
+		color: #ffb454;
+		margin-top: 8px;
 	}
 
 	.dl-btns {

@@ -39,6 +39,8 @@ import KeyEvent from 'android.view.KeyEvent'
 import UniActivityKeyEventCallback from 'io.dcloud.uniappxv.runtime.UniActivityKeyEventCallback'
 import UniActivityParams from 'io.dcloud.uniappxv.runtime.UniActivityParams'
 import JClass from 'java.lang.Class'
+import Intent from 'android.content.Intent'
+import Uri from 'android.net.Uri'
 import JFloat from 'java.lang.Float'
 import JInt from 'java.lang.Integer'
 import JString from 'java.lang.String'
@@ -855,4 +857,78 @@ export function cancelDownloadNotification(): void {
 	const nm = dlNotificationManager()
 	if (nm == null) return
 	nm.cancel(DL_NOTI_ID.toInt())
+}
+
+/**
+ * 交给系统浏览器打开链接（更新下载兜底）。
+ *
+ * 应用内 downloadFile 在个别网络环境下拿不到任何字节（既不回进度也不回失败），
+ * 此时浏览器是更可靠的通道：断点续传、后台通知栏、系统级重试都由浏览器负责。
+ * 返回值只表示「意图是否成功发出」，不代表页面加载成功。
+ */
+export function openExternalUrl(url: string): boolean {
+	const ctx = UTSAndroid.getAppContext()
+	if (ctx == null) return false
+	try {
+		const it = new Intent(Intent.ACTION_VIEW)
+		it.setData(Uri.parse(url))
+		it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+		ctx.startActivity(it)
+		return true
+	} catch (e) {
+		return false
+	}
+}
+
+/**
+ * 应用私有目录里的 APK 残留：统计与清理（原生实现）。
+ *
+ * 为什么必须原生做：uni.downloadFile 不管有没有传 filePath，都会先把响应写进
+ * externalCacheDir/uni-download/ 下的临时文件，再拷贝到目标路径；这份临时副本
+ * 框架不清理，于是每次更新都留一个 25MB 的包（用户实测存储持续膨胀）。
+ * JS 侧拿不到 externalCacheDir（uni.env 不暴露），只能原生扫。
+ *
+ * 这些都是本应用自己的私有目录（内部 + 外部私有），Android 4.4 起免存储权限，
+ * 所以不会有权限弹窗——没有权限申请是正常的，不是没做成。
+ */
+
+/** 递归找 *.apk；depth 限 4 层，避免扫到深层媒体目录 */
+function walkApk(f: JFile | null, del: boolean, acc: number[], depth: number): void {
+	if (f == null) return
+	if (depth > 4) return
+	if (!f.exists()) return
+	if (f.isDirectory()) {
+		const list = f.listFiles()
+		if (list == null) return
+		for (const item of list) {
+			walkApk(item, del, acc, depth + 1)
+		}
+		return
+	}
+	const name = f.getName()
+	if (!name.endsWith('.apk')) return
+	acc[0] = acc[0] + f.length()
+	acc[1] = acc[1] + 1
+	if (del) {
+		try {
+			f.delete()
+		} catch (e) {
+			// 单个文件删不掉（被安装器占用等）不算失败
+		}
+	}
+}
+
+/**
+ * 扫描四处私有目录里的 APK；del=true 时顺带删除。
+ * 返回 "字节数,文件数"，交给页面格式化显示。
+ */
+export function apkCacheSweep(del: boolean): string {
+	const ctx = UTSAndroid.getAppContext()
+	if (ctx == null) return '0,0'
+	const acc: number[] = [0, 0]
+	walkApk(ctx.getCacheDir(), del, acc, 0)
+	walkApk(ctx.getExternalCacheDir(), del, acc, 0)
+	walkApk(ctx.getFilesDir(), del, acc, 0)
+	walkApk(ctx.getExternalFilesDir(null), del, acc, 0)
+	return acc[0].toString() + ',' + acc[1].toString()
 }
