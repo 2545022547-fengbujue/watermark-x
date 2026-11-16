@@ -1,7 +1,9 @@
 import { ref } from 'vue'
 import { logI, logW, logE } from './logger'
 import type { UpdateInfo } from './updater'
+// #ifdef APP-ANDROID
 import { updateDownloadNotification, cancelDownloadNotification } from '../uni_modules/wm-amap-location'
+// #endif
 
 /**
  * 更新包下载：状态与任务都集中在这里，页面只负责渲染进度弹层。
@@ -54,7 +56,9 @@ export function cancelDownload(): void {
 	aborted = true
 	stopTask()
 	dlVisible.value = false
+	// #ifdef APP-ANDROID
 	cancelDownloadNotification()
+	// #endif
 	logI('UPD', '用户取消下载')
 	uni.showToast({ title: '已取消', icon: 'none', duration: 1200 })
 }
@@ -98,7 +102,9 @@ export function startDownload(info: UpdateInfo): void {
 		success: (res) => {
 			task = null
 			dlVisible.value = false
+			// #ifdef APP-ANDROID
 			cancelDownloadNotification()
+			// #endif
 			if (res.statusCode !== 200) {
 				logE('UPD', '下载失败 http=' + res.statusCode.toString())
 				uni.showToast({ title: '下载失败', icon: 'none', duration: 1800 })
@@ -110,7 +116,9 @@ export function startDownload(info: UpdateInfo): void {
 		fail: (err) => {
 			task = null
 			dlVisible.value = false
+			// #ifdef APP-ANDROID
 			cancelDownloadNotification()
+			// #endif
 			if (aborted) return
 			const msg = err.errMsg != null ? err.errMsg : '未知错误'
 			logE('UPD', '下载失败: ' + msg)
@@ -130,8 +138,10 @@ export function startDownload(info: UpdateInfo): void {
 				if (kbps > 0) dlSpeedText.value = Math.round(kbps).toString() + ' KB/s'
 				lastMs = now
 				lastBytes = p.totalBytesWritten
+				// #ifdef APP-ANDROID
 				// 通知栏进度条 0.5s 一次节流更新（same id notify = 原位刷新）
 				updateDownloadNotification(p.progress, dlSizeText.value)
+				// #endif
 			}
 		})
 	}

@@ -43,7 +43,9 @@
 
 <script setup lang="ts">
 	import { searchPlaces, cleanAddress, distanceMeters, PoiItem } from '../../utils/geo'
+	// #ifdef APP-ANDROID
 	import { getLocationOnce, LocationResult } from '../../uni_modules/wm-amap-location'
+	// #endif
 	import { mapPick } from '../../utils/store'
 
 	/** 列表里的一行：POI 信息 + 距离文案 */
@@ -108,6 +110,7 @@
 	})
 
 	function loadMyLocation(): void {
+		// #ifdef APP-ANDROID
 		getLocationOnce((res: LocationResult) => {
 			if (res.ok) {
 				myLat.value = res.lat
@@ -115,6 +118,22 @@
 				hasMyLoc.value = true
 			}
 		})
+		// #endif
+		// #ifdef APP-HARMONY
+		// 鸿蒙系统定位直接返回 gcj02（官方文档），走 uni.getLocation
+		uni.getLocation({
+			type: 'gcj02',
+			isHighAccuracy: true,
+			success: (pos) => {
+				myLat.value = pos.latitude
+				myLon.value = pos.longitude
+				hasMyLoc.value = true
+			},
+			fail: (_e) => {
+				// 定位失败保持未定位状态，用户仍可搜索选点
+			}
+		})
+		// #endif
 	}
 
 	/** 输入停下来 300ms 自动搜，不用按键盘上的搜索键 */

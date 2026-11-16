@@ -2,8 +2,8 @@
 	"name": "水印相机极速版",
 	"appid": "__UNI__A1B23F0",
 	"description": "",
-	"versionName": "1.1.4",
-	"versionCode": "132",
+	"versionName": "1.1.5",
+	"versionCode": "133",
 	"uni-app-x": {
 		"vapor": true,
 		"styleIsolationVersion": "2",
