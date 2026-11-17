@@ -144,6 +144,13 @@
 		}
 	},
 	"app-harmony": {
+		"distribute": {
+			/* 鸿蒙应用包名 bundleName。与 app-android 的 packagename 保持同一标识，
+			   也是 AGC 创建应用时填的值（2026-11-17 已建，APP ID 6917622050190670456）。
+			   优先级高于 harmony-configs/AppScope/app.json5；AGC 创建后不可修改，
+			   且必须与签名证书 Profile 里登记的一致，否则报「bundleName 与签名证书不符」 */
+			"bundleName": "com.chaihu.watermarkx"
+		},
 		"uniStatistics": {
 			"enable": false
 		}

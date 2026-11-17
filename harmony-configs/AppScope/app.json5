@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "com.chaihu.watermarkx",
+    "vendor": "chaihu",
+    "versionCode": 134,
+    "versionName": "1.1.6",
+    "icon": "$media:layered_image",
+    "label": "$string:app_name"
+  }
+}

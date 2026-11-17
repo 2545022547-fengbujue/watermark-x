@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "水印相机极速版"
+    },
+    {
+      "name": "permission_location_tips",
+      "value": "正在申请获取您的位置信息，用于给照片添加地点水印"
+    },
+    {
+      "name": "permission_camera_tips",
+      "value": "正在申请使用相机，用于拍照并合成水印"
+    },
+    {
+      "name": "permission_network_tips",
+      "value": "正在申请获取网络信息，用于把坐标转换为地址"
+    }
+  ]
+}
