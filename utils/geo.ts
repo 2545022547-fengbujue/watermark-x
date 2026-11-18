@@ -294,6 +294,18 @@ export type GcjResult = {
 }
 
 /**
+ * 精度差的提示只弹一次（每次冷启动）。
+ * 用户实测被 WiFi/基站定位甩到 5km 外，不提示的话地址错了也没人知道。
+ */
+let lowAccNotified = false
+
+function warnLowAccuracy(acc: number): void {
+	if (acc <= 200 || lowAccNotified) return
+	lowAccNotified = true
+	uni.showToast({ title: '定位精度低', icon: 'none', duration: 2000 })
+}
+
+/**
  * wgs84 -> gcj02（国测局加密坐标）。
  *
  * Android 系统定位只输出 wgs84（官方文档明确 gcj02 需三方定位 SDK），
@@ -458,6 +470,7 @@ export function getGcjCoords(source: string, onResult: (r: GcjResult) => void): 
 				// 页面据此可提示「请到室外重试」，日志也留证据。
 				if (res.acc > 200) {
 					logW('LOC', '定位精度偏低 acc=' + res.acc.toString() + 'm，可能偏差数百米以上')
+					warnLowAccuracy(res.acc)
 				}
 				const r = { ok: true, lat: res.lat, lon: res.lon, msg: '' } as GcjResult
 				onResult(r)
@@ -475,6 +488,12 @@ export function getGcjCoords(source: string, onResult: (r: GcjResult) => void): 
 		isHighAccuracy: true,
 		success: (pos) => {
 			logI('LOC', '定位成功(系统) lat=' + pos.latitude.toString() + ' lon=' + pos.longitude.toString())
+			// 系统回调带 accuracy（米），精度差就提示一次，避免用户拿到偏几百米的地址还不知情
+			const acc = pos.accuracy != null ? pos.accuracy : 0
+			if (acc > 200) {
+				logW('LOC', '定位精度偏低 acc=' + acc.toString() + 'm，可能偏差数百米以上')
+			}
+			warnLowAccuracy(acc)
 			const r = { ok: true, lat: pos.latitude, lon: pos.longitude, msg: '' } as GcjResult
 			onResult(r)
 		},

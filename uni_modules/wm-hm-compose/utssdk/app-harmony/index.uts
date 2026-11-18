@@ -197,6 +197,163 @@ export function hmDeleteFile(path: string): boolean {
 	}
 }
 
+/**
+ * 从 JPEG 里取出 APP1(Exif) 段（含 marker 与长度字节）。
+ *
+ * 为什么要从原图搬：相机拍的原图自带 EXIF（时间由相机写、GPS 可在拍照时带上），
+ * 而水印合成是 PixelMap 重绘后重新编码，EXIF 一定丢。鸿蒙的 modifyImageProperty
+ * 要求目标文件**已经有 Exif 段**，所以先把原图那段字节搬过来，再用官方接口改值。
+ * 没有 Exif 段（或读失败）返回 null。
+ */
+function readApp1(path: string): Uint8Array | null {
+	try {
+		const f = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY)
+		const head = new Uint8Array(65536)
+		const n = fileIo.readSync(f.fd, head)
+		fileIo.closeSync(f)
+		if (n < 4 || head[0] != 0xFF || head[1] != 0xD8) return null
+		let i = 2
+		while (i + 4 <= n) {
+			if (head[i] != 0xFF) return null
+			const marker = head[i + 1]
+			// SOS 之后是压缩数据，段结构到此为止
+			if (marker == 0xDA) return null
+			const len = (head[i + 2] << 8) | head[i + 3]
+			if (len < 2) return null
+			// APP1 且载荷以 "Exif" 开头
+			if (marker == 0xE1 && len >= 8 && head[i + 4] == 0x45 && head[i + 5] == 0x78 &&
+				head[i + 6] == 0x69 && head[i + 7] == 0x66) {
+				return head.slice(i, i + 2 + len)
+			}
+			i += 2 + len
+		}
+	} catch (e) {
+		console.log('[HMC] readApp1 fail: ' + e)
+	}
+	return null
+}
+
+/** 十进制角度转 EXIF 要求的「度,分,秒」字符串 */
+function toDms(v: number): string {
+	const abs = Math.abs(v)
+	const d = Math.floor(abs)
+	const mFull = (abs - d) * 60
+	const m = Math.floor(mFull)
+	const s = (mFull - m) * 60
+	return d.toString() + ',' + m.toString() + ',' + s.toFixed(2)
+}
+
+/**
+ * 把 APP1 段插到合成图的 SOI 之后，覆盖原文件。
+ * 纯字节拼接：读全量 -> 重写 SOI + APP1 + 其余，再 rename 覆盖。
+ */
+function spliceApp1(dstPath: string, app1: Uint8Array): boolean {
+	const tmp = dstPath + '.exif'
+	try {
+		const fin = fileIo.openSync(dstPath, fileIo.OpenMode.READ_ONLY)
+		const size = fileIo.statSync(dstPath).size
+		const buf = new Uint8Array(size)
+		fileIo.readSync(fin.fd, buf)
+		fileIo.closeSync(fin)
+		if (size < 4 || buf[0] != 0xFF || buf[1] != 0xD8) return false
+
+		const outSize = 2 + app1.length + (size - 2)
+		const out = new Uint8Array(outSize)
+		out[0] = 0xFF
+		out[1] = 0xD8
+		out.set(app1, 2)
+		out.set(buf.slice(2), 2 + app1.length)
+
+		const fout = fileIo.openSync(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC)
+		fileIo.writeSync(fout.fd, out)
+		fileIo.closeSync(fout)
+		fileIo.unlinkSync(dstPath)
+		fileIo.renameSync(tmp, dstPath)
+		return true
+	} catch (e) {
+		console.log('[HMC] spliceApp1 fail: ' + e)
+		try {
+			fileIo.unlinkSync(tmp)
+		} catch (e2) {
+			// 清理失败不影响主流程
+		}
+		return false
+	}
+}
+
+export type HmExifResult = {
+	ok: boolean
+	msg: string
+}
+
+/**
+ * 给合成图写 EXIF：搬原图 APP1 段 -> modifyImageProperty 改时间与 GPS。
+ *
+ * 三个字段都用官方 PropertyKey（本机 SDK 标注「可读写」）：
+ *   DATE_TIME_ORIGINAL / GPS_LATITUDE / GPS_LONGITUDE / GPS_*_REF
+ * 任何一步失败都只回 ok=false，照片本身照常保存（与 Android 侧同一策略）。
+ */
+export function hmWriteExif(dstPath: string, srcPath: string, timeStr: string, lat: number, lon: number,
+	cb: (r: HmExifResult) => void): void {
+	const fail = (msg: string): void => {
+		const r = { ok: false, msg: msg } as HmExifResult
+		cb(r)
+	}
+	try {
+		const app1 = readApp1(resolveImagePath(srcPath))
+		if (app1 == null) {
+			console.log('[HMC] 原图无 Exif 段，跳过搬移')
+		} else if (!spliceApp1(dstPath, app1)) {
+			console.log('[HMC] Exif 段搬移失败，继续尝试直接改属性')
+		}
+
+		const src = image.createImageSource(dstPath)
+		if (src == null) {
+			fail('createImageSource 返回空')
+			return
+		}
+		src.modifyImageProperty(image.PropertyKey.DATE_TIME_ORIGINAL, timeStr).then(() => {
+			if (lat == 0 && lon == 0) {
+				src.release()
+				const r = { ok: true, msg: '' } as HmExifResult
+				cb(r)
+				return
+			}
+			const refLat = lat >= 0 ? 'N' : 'S'
+			const refLon = lon >= 0 ? 'E' : 'W'
+			src.modifyImageProperty(image.PropertyKey.GPS_LATITUDE_REF, refLat).then(() => {
+				src.modifyImageProperty(image.PropertyKey.GPS_LATITUDE, toDms(lat)).then(() => {
+					src.modifyImageProperty(image.PropertyKey.GPS_LONGITUDE_REF, refLon).then(() => {
+						src.modifyImageProperty(image.PropertyKey.GPS_LONGITUDE, toDms(lon)).then(() => {
+							src.release()
+							const r = { ok: true, msg: '' } as HmExifResult
+							cb(r)
+						}).catch((e: Error) => {
+							src.release()
+							fail('GPS 经度写入失败: ' + e.message)
+						})
+					}).catch((e: Error) => {
+						src.release()
+						fail('GPS 经度方向写入失败: ' + e.message)
+					})
+				}).catch((e: Error) => {
+					src.release()
+					fail('GPS 纬度写入失败: ' + e.message)
+				})
+			}).catch((e: Error) => {
+				src.release()
+				fail('GPS 纬度方向写入失败: ' + e.message)
+			})
+		}).catch((e: Error) => {
+			src.release()
+			fail('拍摄时间写入失败: ' + e.message)
+		})
+	} catch (e) {
+		fail('EXIF 异常: ' + e)
+	}
+}
+
+
 /** CSS line-height 1.2 的字框高度，与 Android boxH 同源 */
 function boxH(font: number): number {
 	return font * 1.2

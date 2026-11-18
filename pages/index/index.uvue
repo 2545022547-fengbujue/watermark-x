@@ -236,7 +236,7 @@
 	import { writeExif, composeWatermark, saveToGallery, ComposeSpec, focusAt, enableVolumeShutter, setPreviewRotation, deleteFileQuiet } from '../../uni_modules/wm-amap-location'
 	// #endif
 	// #ifdef APP-HARMONY
-	import { hmVersion, composeWatermarkHm, hmDeleteFile } from '../../uni_modules/wm-hm-compose'
+	import { hmVersion, composeWatermarkHm, hmDeleteFile, hmWriteExif } from '../../uni_modules/wm-hm-compose'
 	import { ComposeResult } from '../../uni_modules/wm-hm-compose'
 	import { HmCamera } from '../../uni_modules/wm-hm-camera'
 	// #endif
@@ -1986,8 +1986,18 @@
 			finish(false, 'EXIF 调用异常: ' + e)
 		}
 		// #endif
-		// #ifndef APP-ANDROID
-		finish(false, '非 Android 平台暂不写 EXIF')
+		// #ifdef APP-HARMONY
+		// 鸿蒙：搬原图的 Exif 段到合成图，再用官方 modifyImageProperty 改时间与 GPS
+		try {
+			hmWriteExif(path, rawPath.value, exifTime, lat, lon, (r) => {
+				finish(r.ok, r.msg)
+			})
+		} catch (e) {
+			finish(false, 'EXIF 调用异常: ' + e)
+		}
+		// #endif
+		// #ifndef APP-ANDROID || APP-HARMONY
+		finish(false, '当前平台暂不写 EXIF')
 		// #endif
 	}
 
