@@ -228,6 +228,11 @@
 	// #ifdef APP-ANDROID
 	import { writeExif, composeWatermark, saveToGallery, ComposeSpec, focusAt, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
 	// #endif
+	// #ifdef APP-HARMONY
+	import { hmVersion, composeWatermarkHm } from '../../uni_modules/wm-hm-compose'
+	import { ComposeResult } from '../../uni_modules/wm-hm-compose'
+	import { HmCamera } from '../../uni_modules/wm-hm-camera'
+	// #endif
 
 	const SIZE_MAP = new Map<string, number>([
 		['small', 0.8],
@@ -308,7 +313,21 @@
 	 * 选择持久化在 camModeInapp（'1'=软件取景，'0'=系统相机）：设置页开关与
 	 * 首页按钮都会写入，首页 onShow 时按存储值对齐，两处入口永远一致。
 	 */
+	// #ifdef APP-ANDROID
 	const camMode = ref(uni.getStorageSync('camModeInapp') !== '0' ? 'inapp' : 'system')
+	// #endif
+	// #ifdef APP-HARMONY
+	/**
+	 * 鸿蒙固定系统相机。
+	 *
+	 * 依据：uni-app x 官方兼容性表里 camera 组件与 uni.createCameraContext 在
+	 * HarmonyOS 一栏都是 x（不支持），软件取景这条路在鸿蒙没有实现。
+	 * 系统相机走 uni.chooseImage({sizeType:['original'],sourceType:['camera']})，
+	 * 鸿蒙自 4.61 起支持，能拿到原图，出图方向由系统负责，我们只管合成水印。
+	 * 要恢复实时预览必须另写 app-harmony 相机插件（@ohos.multimedia.camera）。
+	 */
+	const camMode = ref('system')
+	// #endif
 
 	/** 系统相机提示弹窗 */
 	const showCamTip = ref(false)
@@ -838,6 +857,10 @@
 	})
 
 	onReady(() => {
+		// #ifdef APP-HARMONY
+		// 打一条日志同时确保插件被摇树收进来（未被引用的 uts 插件会被裁掉）
+		logI('HMC', hmVersion() + ' cam=' + typeof HmCamera)
+		// #endif
 		const win = uni.getWindowInfo()
 		statusBarHeight.value = win.statusBarHeight
 		bottomInset.value = win.safeAreaInsets.bottom
@@ -955,12 +978,15 @@
 		// 从其他页面回来时恢复音量键快门（onHide 里关掉了）
 		applyVolKey()
 		// 设置页可能改过相机方式：按存储值对齐（没改过则与当前一致，无动作）
+		// 鸿蒙没有软件取景，camMode 恒为 system，不读存储（否则旧机器的 '1' 会切回 inapp）
+		// #ifdef APP-ANDROID
 		const want = uni.getStorageSync('camModeInapp') !== '0' ? 'inapp' : 'system'
 		if (camMode.value !== want) {
 			camMode.value = want
 			setTimeout(() => measureStage(), 150)
 			applyVolKey()
 		}
+		// #endif
 	})
 
 	// 离开页面（如地图选点）时关掉音量键快门，防止在其他页面误触快门
@@ -1034,6 +1060,11 @@
 
 	/** 系统相机 / 软件取景 切换 */
 	function toggleCamMode(): void {
+		// #ifdef APP-HARMONY
+		// 鸿蒙没有软件取景（camera 组件不支持），开关不生效，只提示
+		toast('鸿蒙版使用系统相机')
+		// #endif
+		// #ifndef APP-HARMONY
 		const isInapp = camMode.value === 'inapp'
 		logI('CAMDIAG', '切模式 当前=' + camMode.value + ' type=' + typeof camMode.value + ' isInapp=' + (isInapp ? '1' : '0') + ' busy=' + (busy.value ? '1' : '0'))
 		camMode.value = isInapp ? 'system' : 'inapp'
@@ -1042,6 +1073,7 @@
 		applyVolKey()
 		// 切换到哪个模式直接由上面的判定得出，不再二次读值比较
 		toast(isInapp ? '系统相机：开' : '软件相机：开')
+		// #endif
 	}
 
 	function onCamError(e: any): void {
@@ -1779,9 +1811,12 @@
 		// #endif
 	}
 
-	/** 按原图像素尺寸构建原生合成参数（公式与显示用 wmMetrics 同源，见其注释） */
-	// #ifdef APP-ANDROID
-	function buildComposeSpec(): ComposeSpec {
+	/**
+	 * 按原图像素尺寸构建合成参数（公式与显示用 wmMetrics 同源，见其注释）。
+	 * 返回 any 而非 ComposeSpec：类型定义在 Android 插件的 UTS 里，鸿蒙侧拿不到，
+	 * 但函数体自身是纯 JS（只依赖 wmMetrics 与页面状态），两端共用一份。
+	 */
+	function buildComposeSpec(): any {
 		const pixelShort = Math.min(imgW.value, imgH.value)
 		const m = wmMetrics(pixelShort, scaleFactor.value)
 		// 投影参数：CSS 是 0 2px 6px（显示像素），按显示短边/像素短边的比例等比放大
@@ -1809,10 +1844,9 @@
 			shadowR: Math.round(6 * k),
 			shadowDx: Math.round(2 * k),
 			shadowDy: Math.round(2 * k)
-		} as ComposeSpec
+		}
 		return spec
 	}
-	// #endif
 
 	/** 原生合成成功后：写 EXIF -> 进相册 */
 	function saveComposed(path: string): void {
@@ -1822,6 +1856,28 @@
 	}
 
 	function saveToAlbum(path: string): void {
+		// #ifdef APP-HARMONY
+		// 鸿蒙既没有 MediaStore 也没有自研插件，走系统相册接口（uni-app x 鸿蒙 4.61 支持）。
+		// 注意：鸿蒙写相册可能需要受限权限 ohos.permission.WRITE_IMAGEVIDEO，
+		// 首次调用若失败会走 fail 分支，错误码原样弹出，便于判断是权限还是路径问题。
+		logI('SAVE', '鸿蒙入相册: ' + path)
+		uni.saveImageToPhotosAlbum({
+			filePath: path,
+			success: () => {
+				uni.hideLoading()
+				saving.value = false
+				logI('SAVE', '已入相册')
+				uni.showToast({ title: '已保存到相册', icon: 'success' })
+			},
+			fail: (e) => {
+				uni.hideLoading()
+				saving.value = false
+				logE('SAVE', '入相册失败: ' + e.errMsg)
+				uni.showModal({ title: '保存失败', content: e.errMsg, showCancel: false })
+			}
+		})
+		// #endif
+		// #ifndef APP-HARMONY
 		// 走原生 MediaStore：字节原样入库（EXIF 保留），文件名按拍摄时间；
 		// uni.saveImageToPhotosAlbum 会被 MIUI 导入成 png，丢时间/GPS（2026-11-11 实测）
 		const exifTime = formatExifTime(now.value)
@@ -1836,6 +1892,7 @@
 				uni.showModal({ title: '保存失败', content: r.msg, showCancel: false })
 			}
 		})
+		// #endif
 	}
 
 	/**
@@ -1895,8 +1952,30 @@
 			saveBySnapshot()
 		}
 		// #endif
+		// #ifdef APP-HARMONY
+		// 鸿蒙走自研 UTS 插件（drawing + image），在原分辨率上绘制后编码落盘。
+		// 失败不阻断保存：回退截图链路（屏幕分辨率，画质差但一定能出图）。
+		logI('SAVE', '鸿蒙合成 ' + imgW.value.toString() + 'x' + imgH.value.toString())
+		try {
+			composeWatermarkHm(photo.value, JSON.stringify(buildComposeSpec()), (rJson) => {
+				const r = JSON.parse(rJson) as ComposeResult
+				if (r.ok) {
+					logI('SAVE', '合成完成: ' + r.path)
+					saveComposed(r.path)
+				} else {
+					logW('SAVE', '鸿蒙合成失败，回退截图: ' + r.msg)
+					saveBySnapshot()
+				}
+			})
+		} catch (e) {
+			logW('SAVE', '合成调用异常，回退截图: ' + e)
+			saveBySnapshot()
+		}
+		// #endif
 		// #ifndef APP-ANDROID
+		// #ifndef APP-HARMONY
 		saveBySnapshot()
+		// #endif
 		// #endif
 	}
 </script>

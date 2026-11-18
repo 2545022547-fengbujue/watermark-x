@@ -1,0 +1,8 @@
+{
+  "id": "wm-hm-compose",
+  "displayName": "鸿蒙水印合成",
+  "version": "1.0.0",
+  "description": "鸿蒙端水印合成与相册保存（wm 自研）。Android 端对应 wm-amap-location 的 composeWatermark/saveToGallery",
+  "keywords": ["watermark", "harmony"],
+  "uni_modules": {}
+}

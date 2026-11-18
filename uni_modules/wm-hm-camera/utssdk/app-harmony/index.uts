@@ -1,0 +1,171 @@
+/**
+ * 鸿蒙相机插件
+ *
+ * 目标：把鸿蒙原生的 XComponent 相机预览嵌进 uvue 页面。
+ *
+ * 为什么这样做：uni-app x 的 <camera> 组件在鸿蒙不支持（官方兼容性表为 x），
+ * 但鸿蒙原生具备完整的 Camera Kit 能力。官方给 uvue 提供的嵌入通道是
+ * native-view + bindHarmonyWrappedBuilder（鸿蒙 4.61+），把 ArkTS 声明式 UI
+ * 绑进页面区域，XComponent 就在这里面。
+ *
+ * 本版只做「预览」：拿 surfaceId -> 建 session -> start。
+ * 拍照/变焦/对焦/前后摄在后续版本接，先把最容易错的预览链路单独验证。
+ *
+ * 所有 camera API 均对照本机 SDK 的 @ohos.multimedia.camera.d.ts：
+ *   getCameraManager(context)                  : CameraManager
+ *   getSupportedCameras()                      : Array<CameraDevice>
+ *   createCameraInput(device)                  : CameraInput（open() 返回 Promise）
+ *   getSupportedOutputCapability(device)       : CameraOutputCapability（previewProfiles/photoProfiles）
+ *   createPreviewOutput(profile, surfaceId)    : PreviewOutput（同步返回）
+ *   createCaptureSession()                     : CaptureSession
+ *   beginConfig() 同步 / addInput / addOutput / commitConfig() Promise / start() Promise
+ */
+
+import { BuilderNode } from '@kit.ArkUI'
+import { camera } from '@kit.CameraKit'
+import { buildCameraView } from './builder.ets'
+import { HmCamOptions } from './builder.ets'
+
+export class HmCamera {
+	private $element: UniNativeViewElement
+	private builder: BuilderNode<[HmCamOptions]> | null = null
+	private controller: XComponentController = new XComponentController()
+
+	private cameraInput: camera.CameraInput | null = null
+	private previewOutput: camera.PreviewOutput | null = null
+	private session: camera.CaptureSession | null = null
+	private starting: boolean = false
+	private facing: string = 'back'
+
+	constructor(element: UniNativeViewElement) {
+		this.$element = element
+		const opts: HmCamOptions = { controller: this.controller }
+		try {
+			this.builder = element.bindHarmonyWrappedBuilder(wrapBuilder<[HmCamOptions]>(buildCameraView), opts)
+			console.log('[HMCAM] bind ok')
+		} catch (e) {
+			console.log('[HMCAM] bind exception: ' + e)
+		}
+	}
+
+	/** 等 XComponent 就绪：onLoad 之后 surfaceId 才有值，取早了是空串 */
+	private async waitSurfaceId(): Promise<string> {
+		for (let i = 0; i < 50; i++) {
+			const id = this.controller.getXComponentSurfaceId()
+			if (id.length > 0) {
+				return id
+			}
+			await new Promise<void>((resolve) => {
+				setTimeout(() => {
+					resolve()
+				}, 100)
+			})
+		}
+		return ''
+	}
+
+	/** 启动预览（幂等：已启动或正在启动时直接返回） */
+	open(): void {
+		this.openInner().then((msg: string) => {
+			console.log('[HMCAM] open -> ' + msg)
+		})
+	}
+
+	private async openInner(): Promise<string> {
+		if (this.starting || this.session != null) {
+			return 'skip'
+		}
+		this.starting = true
+		try {
+			const surfaceId = await this.waitSurfaceId()
+			if (surfaceId.length === 0) {
+				return 'surfaceId 为空（XComponent 未就绪）'
+			}
+
+			const ctx = UTSHarmony.getUIAbilityContext()
+			const mgr = camera.getCameraManager(ctx)
+			const devices = mgr.getSupportedCameras()
+			if (devices.length === 0) {
+				return '没有可用摄像头'
+			}
+
+			// 选朝向：默认后置，找不到就用第一个
+			const wantBack = this.facing === 'back'
+			let dev = devices[0]
+			for (let i = 0; i < devices.length; i++) {
+				const back = devices[i].cameraPosition === camera.CameraPosition.CAMERA_POSITION_BACK
+				if (wantBack === back) {
+					dev = devices[i]
+					break
+				}
+			}
+
+			const input = mgr.createCameraInput(dev)
+			await input.open()
+
+			const cap = mgr.getSupportedOutputCapability(dev)
+			if (cap.previewProfiles.length === 0) {
+				await input.close()
+				return '设备无预览能力'
+			}
+			const previewOutput = mgr.createPreviewOutput(cap.previewProfiles[0], surfaceId)
+
+			const session = mgr.createCaptureSession()
+			session.beginConfig()
+			session.addInput(input)
+			session.addOutput(previewOutput)
+			await session.commitConfig()
+			await session.start()
+
+			this.cameraInput = input
+			this.previewOutput = previewOutput
+			this.session = session
+			return 'started surface=' + surfaceId + ' profile=' + cap.previewProfiles[0].size.width.toString() +
+				'x' + cap.previewProfiles[0].size.height.toString()
+		} catch (e) {
+			return 'open fail: ' + e
+		} finally {
+			this.starting = false
+		}
+	}
+
+	/** 停止并释放（页面隐藏/销毁必须调，否则相机被占用） */
+	close(): void {
+		this.closeInner().then((msg: string) => {
+			console.log('[HMCAM] close -> ' + msg)
+		})
+	}
+
+	private async closeInner(): Promise<string> {
+		try {
+			if (this.session != null) {
+				await this.session.stop()
+				await this.session.release()
+				this.session = null
+			}
+			if (this.previewOutput != null) {
+				await this.previewOutput.release()
+				this.previewOutput = null
+			}
+			if (this.cameraInput != null) {
+				await this.cameraInput.close()
+				this.cameraInput = null
+			}
+			return 'released'
+		} catch (e) {
+			return 'close fail: ' + e
+		}
+	}
+
+	/** 运行状态，页面侧打日志/判断可用性 */
+	status(): string {
+		const bound = this.builder != null ? 'bound' : 'null'
+		const running = this.session != null ? 'running' : 'idle'
+		return bound + '/' + running + '/facing=' + this.facing
+	}
+
+	/** 切换前后摄（下一版接，先保留接口） */
+	setFacing(facing: string): void {
+		this.facing = facing
+	}
+}

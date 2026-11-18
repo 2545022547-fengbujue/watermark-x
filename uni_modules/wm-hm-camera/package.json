@@ -1,0 +1,8 @@
+{
+  "id": "wm-hm-camera",
+  "displayName": "鸿蒙相机",
+  "version": "1.0.0",
+  "description": "鸿蒙端实时取景与拍照（wm 自研）。native-view + XComponent + Camera Kit",
+  "keywords": ["camera", "harmony"],
+  "uni_modules": {}
+}

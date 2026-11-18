@@ -22,6 +22,17 @@ const UPDATE_BASE = 'https://tencent-yunkaifa2026-d4a512fd020-1409644358.tcloudb
 
 import { logI, logW, logE } from './logger'
 import { startDownload } from './download-hub'
+// #ifdef APP-HARMONY
+import { hmOpenUrl } from '../uni_modules/wm-hm-compose'
+// #endif
+
+/**
+ * 鸿蒙版下载页。
+ *
+ * 与 Android 的 /wmx/（APK）分开：.hap 不能应用内安装，只能让用户去浏览器下载。
+ * 发鸿蒙版时把 hap 与说明页放到这个目录下。
+ */
+const HM_UPDATE_PAGE = 'https://tencent-yunkaifa2026-d4a512fd020-1409644358.tcloudbaseapp.com/hm/'
 
 export type UpdateInfo = {
 	versionName: string
@@ -123,9 +134,28 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 	})
 }
 
-/** 下载 APK 并拉起系统安装器（进度 UI 由 download-hub 的状态驱动页面弹层） */
+/**
+ * 下载并安装。两个平台能力完全不同，这里按平台分叉：
+ *   Android：下 APK 交给系统安装器（download-hub 驱动弹层进度）。
+ *   鸿蒙：installApk 不支持、系统也不允许普通应用静默装 hap，
+ *         只能引导用户去浏览器下载，由系统确认安装。
+ */
 export function downloadAndInstall(info: UpdateInfo): void {
+	// #ifdef APP-HARMONY
+	logI('UPD', '鸿蒙不走应用内安装，打开下载页: ' + HM_UPDATE_PAGE)
+	uni.showModal({
+		title: '更新到 ' + info.versionName,
+		content: '鸿蒙版需要在浏览器里下载安装包，点「去下载」后按提示安装。',
+		confirmText: '去下载',
+		cancelText: '稍后',
+		success: (r) => {
+			if (r.confirm) hmOpenUrl(HM_UPDATE_PAGE)
+		}
+	})
+	// #endif
+	// #ifndef APP-HARMONY
 	startDownload(info)
+	// #endif
 }
 
 /** 启动时检测并弹窗（带 force 支持：force=true 时没有"下次再说"） */

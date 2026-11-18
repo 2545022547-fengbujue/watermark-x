@@ -4,6 +4,9 @@ import type { UpdateInfo } from './updater'
 // #ifdef APP-ANDROID
 import { updateDownloadNotification, cancelDownloadNotification, openExternalUrl, apkCacheSweep } from '../uni_modules/wm-amap-location'
 // #endif
+// #ifdef APP-HARMONY
+import { hmCleanCache } from '../uni_modules/wm-hm-compose'
+// #endif
 
 /**
  * 更新包下载：状态与任务都集中在这里，页面只负责渲染进度弹层。
@@ -345,6 +348,13 @@ export function cleanCache(): void {
 	}
 	logI('UPD', '缓存清理: 释放 ' + mb(beforeBytes) + ' MB (' + beforeCount.toString() + ' 个安装包)')
 	uni.showToast({ title: '已清理 ' + mb(beforeBytes) + ' MB', icon: 'none', duration: 1500 })
+	// #endif
+	// #ifdef APP-HARMONY
+	// 鸿蒙没有 APK 残留这回事，清的是水印合成的中间图（wm_compose_*.jpg）
+	// 与临时文件，走原生 fileIo（JS 层的路径翻译在鸿蒙上不可靠）
+	const n = hmCleanCache()
+	logI('UPD', '鸿蒙缓存清理: ' + n.toString() + ' 个文件')
+	uni.showToast({ title: n > 0 ? '已清理 ' + n.toString() + ' 项' : '没有缓存', icon: 'none', duration: 1500 })
 	// #endif
 }
 

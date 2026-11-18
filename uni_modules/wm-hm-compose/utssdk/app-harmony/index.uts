@@ -1,0 +1,278 @@
+/**
+ * 鸿蒙端水印合成
+ *
+ * 与 Android 侧 wm-amap-location 的 composeWatermark 同职责：
+ * 解码原图 -> 在原分辨率上绘制水印 -> JPEG 落盘应用缓存目录。
+ *
+ * 所有 API 均已对照本机 SDK 的 .d.ts 定义（DevEco sdk/default/openharmony/ets/api）：
+ *   drawing.Canvas(pixelMap)                直接把 PixelMap 当画布，天然原分辨率
+ *   drawing.Font.measureText / getMetrics    量宽与基线，语义同 Android Paint.measureText/FontMetrics
+ *   drawing.Font.enableEmbolden             等价 Android paint.setFakeBoldText
+ *   image.ImagePacker.packing(pixelMap)     编码（注意 packToData 只接受 ImageSource）
+ *   UTSHarmony.getUIAbilityContext().cacheDir  取沙箱缓存目录，绕开 JS 层路径翻译
+ *
+ * 布局规则与 Android doComposeWatermark 完全一致：全部锚定原图左下角，
+ * 字框高度 = 字号 * 1.2，基线在字框内垂直居中。
+ */
+
+import { image } from '@kit.ImageKit'
+import { drawing } from '@kit.ArkGraphics2D'
+import { fileIo } from '@kit.CoreFileKit'
+
+/** 合成参数，字段与页面 buildComposeSpec 一一对应（见 index.uvue） */
+export type ComposeSpec = {
+	infoW: number
+	infoH: number
+	timeText: string
+	timeFont: number
+	dateText: string
+	dateFont: number
+	weekText: string
+	weekFont: number
+	locLines: Array<string>
+	locFont: number
+	barW: number
+	barH: number
+	gapLine: number
+	gapWeek: number
+	gapLoc: number
+	locGap: number
+	padLeft: number
+	padBottom: number
+	shadowR: number
+	shadowDx: number
+	shadowDy: number
+}
+
+export type ComposeResult = {
+	ok: boolean
+	msg: string
+	path: string
+}
+
+/** 版本号：页面 onReady 打一条，同时保证插件被摇树收进来 */
+export function hmVersion(): string {
+	return 'wm-hm-compose/1.0.0'
+}
+
+/**
+ * 交给系统浏览器打开链接（鸿蒙版更新的唯一出路）。
+ *
+ * 鸿蒙普通应用没有静默安装权限，installApk 在鸿蒙也是不支持项，
+ * 应用内更新只能引导用户去浏览器下载 .hap。
+ * UIAbilityContext.openLink 自 API 12 起支持 http/https。
+ */
+export function hmOpenUrl(url: string): void {
+	try {
+		const ctx = UTSHarmony.getUIAbilityContext()
+		ctx.openLink(url).then(() => {
+			console.log('[HMC] openLink ok: ' + url)
+		}).catch((e: Error) => {
+			console.log('[HMC] openLink fail: ' + e.message)
+		})
+	} catch (e) {
+		console.log('[HMC] openLink exception: ' + e)
+	}
+}
+
+/**
+ * 清理应用缓存目录里的合成中间图。
+ *
+ * 返回删除的文件数。只清 .jpg（水印合成产物）与 .tmp，
+ * 不碰其他文件——鸿蒙沙箱里还有运行日志等需要保留的东西。
+ */
+export function hmCleanCache(): number {
+	let removed = 0
+	try {
+		const ctx = UTSHarmony.getUIAbilityContext()
+		const dir = ctx.cacheDir
+		const names = fileIo.listFileSync(dir)
+		for (let i = 0; i < names.length; i++) {
+			const n = names[i]
+			if (n.endsWith('.jpg') || n.endsWith('.tmp')) {
+				try {
+					fileIo.unlinkSync(dir + '/' + n)
+					removed++
+				} catch (e) {
+					// 单个删除失败不阻塞
+				}
+			}
+		}
+	} catch (e) {
+		console.log('[HMC] cleanCache exception: ' + e)
+	}
+	return removed
+}
+
+/** CSS line-height 1.2 的字框高度，与 Android boxH 同源 */
+function boxH(font: number): number {
+	return font * 1.2
+}
+
+/** 字框内垂直居中取基线（ascent 为负值，所以这里是加） */
+function baselineOf(font: drawing.Font, boxTop: number, hBox: number): number {
+	const m = font.getMetrics()
+	return boxTop + (hBox - (m.descent - m.ascent)) / 2 - m.ascent
+}
+
+/** 画字符串并返回其宽度（供竖线定位） */
+function drawLine(canvas: drawing.Canvas, font: drawing.Font, text: string, x: number, baseline: number): number {
+	const blob = drawing.TextBlob.makeFromString(text, font, drawing.TextEncoding.TEXT_ENCODING_UTF8)
+	canvas.drawTextBlob(blob, x, baseline)
+	return font.measureText(text, drawing.TextEncoding.TEXT_ENCODING_UTF8)
+}
+
+/**
+ * 合成入口。结果走 JSON 字符串回调，与页面侧 Android 分支保持同一种写法。
+ */
+export function composeWatermarkHm(srcPath: string, specJson: string, callback: (r: string) => void): void {
+	doCompose(srcPath, specJson).then((r: ComposeResult) => {
+		callback(JSON.stringify(r))
+	})
+}
+
+async function doCompose(srcPath: string, specJson: string): Promise<ComposeResult> {
+	try {
+		const spec = JSON.parse<ComposeSpec>(specJson)
+		if (spec == null) {
+			return { ok: false, msg: 'spec 解析失败（非法 JSON）', path: '' } as ComposeResult
+		}
+
+		const source = image.createImageSource(srcPath)
+		if (source == null) {
+			return { ok: false, msg: '照片打开失败', path: '' } as ComposeResult
+		}
+
+		// EXIF 方向：鸿蒙解码不会自动扶正，必须自己读
+		let orient = 1
+		try {
+			const oStr = await source.getImageProperty('Orientation')
+			const o = parseInt(oStr)
+			if (!isNaN(o)) {
+				orient = o
+			}
+		} catch (e) {
+			orient = 1
+		}
+
+		let pm = await source.createPixelMap()
+		if (pm == null) {
+			return { ok: false, msg: '照片解码返回空', path: '' } as ComposeResult
+		}
+		const info0 = pm.getImageInfoSync()
+		const w0 = info0.size.width
+		const h0 = info0.size.height
+		if (w0 <= 0 || h0 <= 0) {
+			return { ok: false, msg: '照片尺寸异常(' + w0.toString() + 'x' + h0.toString() + ')', path: '' } as ComposeResult
+		}
+
+		// 只在宽高交叉时扶正：像素方向跟拍摄时设备方向走，与页面记录的显示方向相反的才需要转
+		let rotDeg = 0
+		if (orient == 6) {
+			rotDeg = 90
+		} else if (orient == 3) {
+			rotDeg = 180
+		} else if (orient == 8) {
+			rotDeg = 270
+		}
+		if ((rotDeg == 90 || rotDeg == 270) && w0 == spec.infoH && h0 == spec.infoW) {
+			await pm.rotate(rotDeg)
+		}
+
+		const imgH = pm.getImageInfoSync().size.height
+		const canvas = new drawing.Canvas(pm)
+		const brush = new drawing.Brush()
+		// 用 4 参重载而不是 {alpha,red,green,blue} 字面量：UTS 会把对象字面量编成 UTSJSONObject，
+		// ArkTS 侧 setColor 只认 common2D.Color，编译期直接报 No overload matches this call。
+		// 官方文档也标注 4 参版性能更好、推荐使用。
+		brush.setColor(255, 255, 255, 255)
+		const font = new drawing.Font()
+		canvas.attachBrush(brush)
+
+		// 头排（时间 | 竖线 | 日期星期列）与地址块的盒模型
+		const timeBoxH = boxH(spec.timeFont)
+		const dateBoxH = boxH(spec.dateFont)
+		const weekBoxH = boxH(spec.weekFont)
+		const sideColH = dateBoxH + spec.gapWeek + weekBoxH
+		const headRowH = Math.max(Math.max(timeBoxH, spec.barH), sideColH)
+		const locLineH = boxH(spec.locFont)
+		const locBoxH = spec.locLines.length > 0 ? spec.locLines.length * locLineH + (spec.locLines.length - 1) * spec.locGap : 0
+		const blockH = headRowH + spec.gapLoc + locBoxH
+		const headTop = imgH - spec.padBottom - blockH
+		const x0 = spec.padLeft
+
+		// 时间（加粗）
+		font.setSize(spec.timeFont)
+		font.enableEmbolden(true)
+		const timeBoxTop = headTop + (headRowH - timeBoxH) / 2
+		const timeW = drawLine(canvas, font, spec.timeText, x0, baselineOf(font, timeBoxTop, timeBoxH))
+
+		// 竖线
+		const barX = x0 + timeW + spec.gapLine
+		const barTop = headTop + (headRowH - spec.barH) / 2
+		canvas.drawRect(barX, barTop, barX + spec.barW, barTop + spec.barH)
+
+		// 日期 / 星期列
+		font.enableEmbolden(false)
+		const sideX = barX + spec.barW + spec.gapLine
+		const sideTop = headTop + (headRowH - sideColH) / 2
+		font.setSize(spec.dateFont)
+		drawLine(canvas, font, spec.dateText, sideX, baselineOf(font, sideTop, dateBoxH))
+		font.setSize(spec.weekFont)
+		const weekTop = sideTop + dateBoxH + spec.gapWeek
+		drawLine(canvas, font, spec.weekText, sideX, baselineOf(font, weekTop, weekBoxH))
+
+		// 地址行（断行结果由页面传入，这里只照排）
+		font.setSize(spec.locFont)
+		const locTop = headTop + headRowH + spec.gapLoc
+		for (let i = 0; i < spec.locLines.length; i++) {
+			const lineTop = locTop + i * (locLineH + spec.locGap)
+			drawLine(canvas, font, spec.locLines[i], x0, baselineOf(font, lineTop, locLineH))
+		}
+
+		canvas.detachBrush()
+
+		// 一次 JPEG 编码落盘到应用缓存目录
+		const packer = image.createImagePacker()
+		const opts: image.PackingOption = { format: 'image/jpeg', quality: 95 }
+		const buf = await packer.packing(pm, opts)
+		const ctx = UTSHarmony.getUIAbilityContext()
+		const outPath = ctx.cacheDir + '/wm_compose_' + Date.now().toString() + '.jpg'
+		const file = fileIo.openSync(outPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC)
+		fileIo.writeSync(file.fd, buf)
+		fileIo.closeSync(file)
+
+		return { ok: true, msg: '', path: outPath } as ComposeResult
+	} catch (e) {
+		return { ok: false, msg: '水印合成失败: ' + e, path: '' } as ComposeResult
+	}
+}
+
+/**
+ * 诊断用：只做解码 -> 编码 -> 写文件，不绘制。
+ * 合成失败时调它，可区分「image/fileIo 链路问题」和「绘制参数问题」。
+ */
+export function hmDecodeProbe(srcPath: string, callback: (r: string) => void): void {
+	probe(srcPath).then((r: string) => {
+		callback(r)
+	})
+}
+
+async function probe(srcPath: string): Promise<string> {
+	try {
+		const source = image.createImageSource(srcPath)
+		const pm = await source.createPixelMap()
+		const info = pm.getImageInfoSync()
+		const packer = image.createImagePacker()
+		const opts: image.PackingOption = { format: 'image/jpeg', quality: 90 }
+		const buf = await packer.packing(pm, opts)
+		const ctx = UTSHarmony.getUIAbilityContext()
+		const outPath = ctx.cacheDir + '/hm_probe_' + Date.now().toString() + '.jpg'
+		const file = fileIo.openSync(outPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC)
+		fileIo.writeSync(file.fd, buf)
+		fileIo.closeSync(file)
+		return 'ok ' + info.size.width.toString() + 'x' + info.size.height.toString() + ' bytes=' + buf.byteLength.toString() + ' -> ' + outPath
+	} catch (e) {
+		return 'err ' + e
+	}
+}
