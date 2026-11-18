@@ -81,6 +81,36 @@ export function hmOpenUrl(url: string): void {
  * 返回删除的文件数。只清 .jpg（水印合成产物）与 .tmp，
  * 不碰其他文件——鸿蒙沙箱里还有运行日志等需要保留的东西。
  */
+/**
+ * 缓存占用统计，返回 "字节数,文件数"。
+ * 口径与 hmCleanCache 完全一致（只认 .jpg/.tmp），否则会出现
+ * 「显示有 3MB 但清理后一个都没删」这种自相矛盾。
+ */
+export function hmCacheStat(): string {
+	let bytes = 0
+	let count = 0
+	try {
+		const ctx = UTSHarmony.getUIAbilityContext()
+		const dir = ctx.cacheDir
+		const names = fileIo.listFileSync(dir)
+		for (let i = 0; i < names.length; i++) {
+			const n = names[i]
+			if (n.endsWith('.jpg') || n.endsWith('.tmp')) {
+				try {
+					const st = fileIo.statSync(dir + '/' + n)
+					bytes += st.size
+					count++
+				} catch (e) {
+					// 单个读不到就跳过，不影响总数
+				}
+			}
+		}
+	} catch (e) {
+		console.log('[HMC] cacheStat exception: ' + e)
+	}
+	return bytes.toString() + ',' + count.toString()
+}
+
 export function hmCleanCache(): number {
 	let removed = 0
 	try {

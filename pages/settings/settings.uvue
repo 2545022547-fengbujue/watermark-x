@@ -12,15 +12,14 @@
 			<image class="row-arrow" src="/static/icons/settings/chevron-right.svg"></image>
 		</view>
 		<view class="divider"></view>
-		<!-- 鸿蒙没有软件取景（camera 组件不支持），这个开关留在这里只会误导 -->
-		<!-- #ifndef APP-HARMONY -->
+		<!-- 相机取景方式：两端都有实时取景（鸿蒙是 native-view + Camera Kit，见 wm-hm-camera），
+			 这里不再做平台区分。原生相机起不来时首页会自动退回系统相机并提示。 -->
 		<view class="row">
 			<image class="row-icon" src="/static/icons/settings/camera.svg"></image>
 			<text class="row-title">软件相机</text>
 			<switch :checked="softCam" background-color="#E5E6EB" activeBackgroundColor="#4A9EFF" @change="onSoftCamChange" />
 		</view>
 		<view class="divider"></view>
-		<!-- #endif -->
 		<view class="row" hover-class="row-hover" @click="onCleanCache">
 			<image class="row-icon" src="/static/icons/settings/trash-2.svg"></image>
 			<text class="row-title">清理缓存</text>

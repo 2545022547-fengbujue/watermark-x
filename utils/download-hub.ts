@@ -5,7 +5,7 @@ import type { UpdateInfo } from './updater'
 import { updateDownloadNotification, cancelDownloadNotification, openExternalUrl, apkCacheSweep } from '../uni_modules/wm-amap-location'
 // #endif
 // #ifdef APP-HARMONY
-import { hmCleanCache } from '../uni_modules/wm-hm-compose'
+import { hmCleanCache, hmCacheStat } from '../uni_modules/wm-hm-compose'
 // #endif
 
 /**
@@ -332,6 +332,17 @@ export function refreshCacheStat(): void {
 	cacheBytes.value = isNaN(bytes) ? 0 : bytes
 	cacheCount.value = isNaN(count) ? 0 : count
 	// #endif
+	// #ifdef APP-HARMONY
+	// 鸿蒙没有 APK 残留，统计的是合成中间图与临时文件。
+	// 不接这一段的话（stat 恒为 0）设置页会一直显示「干净」，
+	// 用户点清理却真删掉了文件，属于自相矛盾。
+	const hp = hmCacheStat().split(',')
+	if (hp.length !== 2) return
+	const hb = parseInt(hp[0])
+	const hc = parseInt(hp[1])
+	cacheBytes.value = isNaN(hb) ? 0 : hb
+	cacheCount.value = isNaN(hc) ? 0 : hc
+	// #endif
 }
 
 /** 设置页「清理缓存」：删掉残留安装包并提示释放量 */
@@ -353,6 +364,8 @@ export function cleanCache(): void {
 	// 鸿蒙没有 APK 残留这回事，清的是水印合成的中间图（wm_compose_*.jpg）
 	// 与临时文件，走原生 fileIo（JS 层的路径翻译在鸿蒙上不可靠）
 	const n = hmCleanCache()
+	// 清完立刻回读，别让设置页停在清理前的数字上
+	refreshCacheStat()
 	logI('UPD', '鸿蒙缓存清理: ' + n.toString() + ' 个文件')
 	uni.showToast({ title: n > 0 ? '已清理 ' + n.toString() + ' 项' : '没有缓存', icon: 'none', duration: 1500 })
 	// #endif
