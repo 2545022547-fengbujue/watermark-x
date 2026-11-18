@@ -1983,8 +1983,9 @@
 	function saveToAlbum(path: string): void {
 		// #ifdef APP-HARMONY
 		// 鸿蒙既没有 MediaStore 也没有自研插件，走系统相册接口（uni-app x 鸿蒙 4.61 支持）。
-		// 注意：鸿蒙写相册可能需要受限权限 ohos.permission.WRITE_IMAGEVIDEO，
-		// 首次调用若失败会走 fail 分支，错误码原样弹出，便于判断是权限还是路径问题。
+		// 关于权限：ohos.permission.WRITE_IMAGEVIDEO 是受限权限，普通应用申请不下来，
+		// 华为官方明确「用安全控件或授权弹窗保存时无需申请，且静态声明里要删掉，否则上架被拒」。
+		// uni 的实现走的就是系统确认弹窗，所以 module.json5 里不要声明这个权限。
 		logI('SAVE', '鸿蒙入相册: ' + path)
 		uni.saveImageToPhotosAlbum({
 			filePath: path,

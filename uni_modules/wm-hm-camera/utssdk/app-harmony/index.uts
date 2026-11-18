@@ -159,19 +159,29 @@ export class HmCamera {
 			// 是因为 surface 会按自己的尺寸铺满，比例差得越多画面变形越明显。
 			// 比较口径统一用「长边/短边」：取景框是竖的、profile 通常是横的，
 			// 直接比宽高比会把竖屏算成 0.56，与任何 profile 都对不上。
+			// 第二层：在比例差落在容忍带内的档位里挑像素最大的，避免白白丢掉清晰度
+			// （同一条思路见鸿蒙水印相机实战的「分辨率选择」一节）。
 			let previewProfile = cap.previewProfiles[0]
 			const targetRatio = (this.viewW > 0 && this.viewH > 0)
 				? Math.max(this.viewW, this.viewH) / Math.min(this.viewW, this.viewH)
 				: Math.max(previewProfile.size.width, previewProfile.size.height) /
 					Math.min(previewProfile.size.width, previewProfile.size.height)
-			let bestDiff = -1
+			let minDiff = -1
+			for (let i = 0; i < cap.previewProfiles.length; i++) {
+				const d = this.ratioDiff(cap.previewProfiles[i], targetRatio)
+				if (minDiff < 0 || d < minDiff) {
+					minDiff = d
+				}
+			}
+			let bestPixels = 0
 			for (let i = 0; i < cap.previewProfiles.length; i++) {
 				const p = cap.previewProfiles[i]
-				const longSide = Math.max(p.size.width, p.size.height)
-				const shortSide = Math.min(p.size.width, p.size.height)
-				const diff = Math.abs(longSide / shortSide - targetRatio)
-				if (bestDiff < 0 || diff < bestDiff) {
-					bestDiff = diff
+				if (this.ratioDiff(p, targetRatio) > minDiff + 0.15) {
+					continue
+				}
+				const px = p.size.width * p.size.height
+				if (px > bestPixels) {
+					bestPixels = px
 					previewProfile = p
 				}
 			}
@@ -199,6 +209,18 @@ export class HmCamera {
 			await session.commitConfig()
 			await session.start()
 
+			// 会话启动后立刻把对焦与曝光设成连续自动。
+			// 这一步不能省：部分设备不显式设置时 PhotoSession 一直停在未合焦状态，
+			// 预览看着还行，成片整体发虚（鸿蒙水印相机实战里记的同一条坑）。
+			try {
+				session.setFocusMode(camera.FocusMode.FOCUS_MODE_CONTINUOUS_AUTO)
+				const center: camera.Point = { x: 0.5, y: 0.5 }
+				session.setFocusPoint(center)
+				session.setExposureMode(camera.ExposureMode.EXPOSURE_MODE_CONTINUOUS_AUTO)
+			} catch (e) {
+				console.log('[HMCAM] 对焦/曝光设置失败（不致命）: ' + e)
+			}
+
 			this.cameraInput = input
 			this.previewOutput = previewOutput
 			this.photoOutput = photoOutput
@@ -223,6 +245,13 @@ export class HmCamera {
 		} finally {
 			this.starting = false
 		}
+	}
+
+	/** 预览档与目标比例的差值（长边/短边口径，横竖通吃） */
+	private ratioDiff(p: camera.Profile, targetRatio: number): number {
+		const longSide = Math.max(p.size.width, p.size.height)
+		const shortSide = Math.min(p.size.width, p.size.height)
+		return Math.abs(longSide / shortSide - targetRatio)
 	}
 
 	/**

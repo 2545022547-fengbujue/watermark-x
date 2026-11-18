@@ -180,17 +180,11 @@ async function doCompose(srcPath: string, specJson: string): Promise<ComposeResu
 			return { ok: false, msg: '照片打开失败: ' + srcPath, path: '' } as ComposeResult
 		}
 
-		// EXIF 方向：鸿蒙解码不会自动扶正，必须自己读
-		let orient = 1
-		try {
-			const oStr = await source.getImageProperty('Orientation')
-			const o = parseInt(oStr)
-			if (!isNaN(o)) {
-				orient = o
-			}
-		} catch (e) {
-			orient = 1
-		}
+		// 注意：这里刻意不读 EXIF（source.getImageProperty('Orientation')）。
+		// 鸿蒙上解析 EXIF 是 IMAGE 设备的主线程阻塞点，低端机会直接触发
+		// THREAD_BLOCK_6S 崩溃（鸿蒙水印相机实战记的坑，与我们目标机型重合）。
+		// 方向交给两层兜底：页面侧 adoptPhoto + turnTo 已经按宽高比把图转正，
+		// 这里只在「像素尺寸与页面记录尺寸交叉」时补一次 90°，不再解析元数据。
 
 		let pm = await source.createPixelMap()
 		if (pm == null) {
@@ -203,17 +197,11 @@ async function doCompose(srcPath: string, specJson: string): Promise<ComposeResu
 			return { ok: false, msg: '照片尺寸异常(' + w0.toString() + 'x' + h0.toString() + ')', path: '' } as ComposeResult
 		}
 
-		// 只在宽高交叉时扶正：像素方向跟拍摄时设备方向走，与页面记录的显示方向相反的才需要转
-		let rotDeg = 0
-		if (orient == 6) {
-			rotDeg = 90
-		} else if (orient == 3) {
-			rotDeg = 180
-		} else if (orient == 8) {
-			rotDeg = 270
-		}
-		if ((rotDeg == 90 || rotDeg == 270) && w0 == spec.infoH && h0 == spec.infoW) {
-			await pm.rotate(rotDeg)
+		// 宽高交叉 = 解码出来的像素方向与页面认为的显示方向相反，扶正一次。
+		// 不交叉就完全不动，避免把已经正的图转歪。
+		if (w0 == spec.infoH && h0 == spec.infoW) {
+			console.log('[HMC] 像素方向与显示方向交叉，旋转 90° (' + w0.toString() + 'x' + h0.toString() + ')')
+			await pm.rotate(90)
 		}
 
 		const imgH = pm.getImageInfoSync().size.height
