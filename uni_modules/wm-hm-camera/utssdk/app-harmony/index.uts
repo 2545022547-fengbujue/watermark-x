@@ -423,6 +423,21 @@ export class HmCamera {
 		})
 	}
 
+	/**
+	 * 回到前台时重连。
+	 *
+	 * 官方《相机启动恢复实践》：应用退后台会被安全策略强制断流，回前台必须重新初始化
+	 * 相机设备与会话，不是只 start 一下。而且 close 是异步的——快速切前后台时
+	 * 上一次 close 可能还没落地，这时直接 open 会因 session 非空而 skip，
+	 * 表现为「回来还是黑屏」。所以这里串行：等 close 完成再 open。
+	 */
+	reopen(): void {
+		this.closeInner().then((msg: string) => {
+			console.log('[HMCAM] reopen after ' + msg)
+			this.open()
+		})
+	}
+
 	/** 停止并释放（页面隐藏/销毁必须调，否则相机被占用） */
 	close(): void {
 		this.closeInner().then((msg: string) => {
@@ -560,6 +575,46 @@ export class HmCamera {
 		const p = this.curProfile
 		if (p != null) {
 			this.applySurfaceRect(p)
+		}
+	}
+
+	/**
+	 * 点击对焦。nx/ny 是取景框内的归一化坐标（0-1，相对 camBox）。
+	 *
+	 * 页面给的坐标属于取景框，而预览画面是按 cover 放大后居中裁在取景框里的，
+	 * 所以要先把坐标换算到 surface 坐标系再归一化，否则点左上角会对到画面偏右的位置。
+	 */
+	setFocusPointAt(nx: number, ny: number): void {
+		const s = this.session
+		const p = this.curProfile
+		if (s == null || p == null || this.viewW <= 0 || this.viewH <= 0) {
+			return
+		}
+		// 与 applySurfaceRect 用同一套尺寸计算，保证坐标基准一致
+		const upright = this.deviceDegree > 45 && this.deviceDegree < 315 ? false : true
+		const targetRatio = upright ? p.size.height / p.size.width : p.size.width / p.size.height
+		const boxRatio = this.viewW / this.viewH
+		let sw = this.viewW
+		let sh = this.viewH
+		if (targetRatio < boxRatio) {
+			sh = Math.round(this.viewW / targetRatio)
+		} else {
+			sw = Math.round(this.viewH * targetRatio)
+		}
+		const offX = (this.viewW - sw) / 2
+		const offY = (this.viewH - sh) / 2
+		let sx = (nx * this.viewW - offX) / sw
+		let sy = (ny * this.viewH - offY) / sh
+		if (sx < 0) sx = 0
+		if (sx > 1) sx = 1
+		if (sy < 0) sy = 0
+		if (sy > 1) sy = 1
+		try {
+			const pt: camera.Point = { x: sx, y: sy }
+			s.setFocusPoint(pt)
+			console.log('[HMCAM] focus at ' + sx.toFixed(2) + ',' + sy.toFixed(2))
+		} catch (e) {
+			console.log('[HMCAM] setFocusPoint fail: ' + e)
 		}
 	}
 

@@ -983,9 +983,11 @@
 		// 从其他页面回来时恢复音量键快门（onHide 里关掉了）
 		applyVolKey()
 		// #ifdef APP-HARMONY
-		// 回页面时把相机会话重新拉起来（onHide 里关过）
+		// 回页面时把相机会话重新拉起来（onHide 里关过）。
+		// 用 reopen 而不是 open：close 是异步的，快速切前后台时上一次还没关完，
+		// 直接 open 会因 session 非空而跳过，表现为回来还是黑屏。
 		if (hmCam != null && camMode.value === 'inapp') {
-			hmCam.open()
+			hmCam.reopen()
 		}
 		// #endif
 		// 设置页可能改过相机方式：按存储值对齐（没改过则与当前一致，无动作）
@@ -1466,7 +1468,6 @@
 
 	function onCamTap(e: any): void {
 		if (camMode.value !== 'inapp' || photo.value.length > 0 || busy.value) return
-		// #ifdef APP-ANDROID
 		const el = uni.getElementById('cambox')
 		if (el == null) return
 		const rect = el.getBoundingClientRect()
@@ -1482,12 +1483,19 @@
 		focusFadeTimer = setTimeout(() => {
 			focusRing.value = false
 		}, 1500)
+		// #ifdef APP-ANDROID
 		// PreviewView 的 MeteringPointFactory 自带 FILL_CENTER 裁剪映射，
 		// 取景框内局部坐标直接可用（官方文档明示预览为 aspectFill）；
 		// 测光/曝光全交由相机自动（同系统相机默认行为），不提供手动 EV。
 		focusAt(lx, ly, (r) => {
 			if (!r.ok) logW('CAMCTL', '对焦未生效: ' + r.msg)
 		})
+		// #endif
+		// #ifdef APP-HARMONY
+		// 鸿蒙要求归一化坐标，且要换算 cover 裁剪的偏移（插件内部算）
+		if (hmCam != null && rect.width > 0 && rect.height > 0) {
+			hmCam.setFocusPointAt(lx / rect.width, ly / rect.height)
+		}
 		// #endif
 	}
 
