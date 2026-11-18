@@ -18,6 +18,7 @@
 import { image } from '@kit.ImageKit'
 import { drawing } from '@kit.ArkGraphics2D'
 import { fileIo } from '@kit.CoreFileKit'
+import { updateManager } from '@kit.AppGalleryKit'
 
 /** 合成参数，字段与页面 buildComposeSpec 一一对应（见 index.uvue） */
 export type ComposeSpec = {
@@ -56,10 +57,12 @@ export function hmVersion(): string {
 }
 
 /**
- * 交给系统浏览器打开链接（鸿蒙版更新的唯一出路）。
+ * 交给系统浏览器打开链接（鸿蒙版更新的降级出路）。
  *
- * 鸿蒙普通应用没有静默安装权限，installApk 在鸿蒙也是不支持项，
- * 应用内更新只能引导用户去浏览器下载 .hap。
+ * 鸿蒙普通应用没有安装 hap 的权限（INSTALL_BUNDLE 属 system_core），
+ * 手机也不支持 READ_WRITE_DOWNLOAD_DIRECTORY（仅 2in1 可申请），
+ * 因此应用内既装不了、也删不到浏览器下载目录里的包。
+ * 正规做法是走应用市场更新（见 hmMarketUpdate），未上架时才退回浏览器。
  * UIAbilityContext.openLink 自 API 12 起支持 http/https。
  */
 export function hmOpenUrl(url: string): void {
@@ -72,6 +75,40 @@ export function hmOpenUrl(url: string): void {
 		})
 	} catch (e) {
 		console.log('[HMC] openLink exception: ' + e)
+	}
+}
+
+/**
+ * 应用市场更新（@kit.AppGalleryKit，SDK 5.0.0/12 起提供）。
+ *
+ * 「装完删安装包」在鸿蒙上唯一成立的做法是不产生安装包：已上架应用
+ * 由市场下载并安装，用户目录里不留 hap，也就没有残留要清。
+ * 这也绕开了纯净模式——第三方渠道的 hap 本身就不允许安装。
+ *
+ * 回调：'updating' 市场升级框已弹出；'latest' 已是最新；
+ *      'unsupported' 未上架或服务不可用，调用方降级到浏览器下载页。
+ */
+export function hmMarketUpdate(callback: (code: string) => void): void {
+	try {
+		const ctx = UTSHarmony.getUIAbilityContext()
+		updateManager.checkAppUpdate(ctx).then((r: updateManager.CheckUpdateResult) => {
+			if (r.updateAvailable !== updateManager.UpdateAvailableCode.LATER_VERSION_EXIST) {
+				callback('latest')
+				return
+			}
+			updateManager.showUpdateDialog(ctx).then((_code: number) => {
+				callback('updating')
+			}).catch((e: Error) => {
+				console.log('[HMC] showUpdateDialog fail: ' + e.message)
+				callback('unsupported')
+			})
+		}).catch((e: Error) => {
+			console.log('[HMC] checkAppUpdate fail: ' + e.message)
+			callback('unsupported')
+		})
+	} catch (e) {
+		console.log('[HMC] market update exception: ' + e)
+		callback('unsupported')
 	}
 }
 

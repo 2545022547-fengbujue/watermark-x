@@ -40,6 +40,7 @@ import UniActivityKeyEventCallback from 'io.dcloud.uniappxv.runtime.UniActivityK
 import UniActivityParams from 'io.dcloud.uniappxv.runtime.UniActivityParams'
 import JClass from 'java.lang.Class'
 import Intent from 'android.content.Intent'
+import BroadcastReceiver from 'android.content.BroadcastReceiver'
 import Uri from 'android.net.Uri'
 import JFloat from 'java.lang.Float'
 import JInt from 'java.lang.Integer'
@@ -905,20 +906,28 @@ function cacheMatch(name: string, withShots: boolean): boolean {
 	return false
 }
 
-/** 递归扫私有目录；depth 限 4 层，避免扫到深层媒体目录 */
-function walkCache(f: JFile | null, del: boolean, acc: number[], depth: number, withShots: boolean): void {
+/**
+ * 递归扫私有目录；depth 限 4 层，避免扫到深层媒体目录。
+ *
+ * force=true 表示所在的目录是框架下载临时目录（uni-download）：
+ * 里面全是本次下载留下的副本，命名由框架决定（可能既没有 .apk 也没有 .tmp 后缀），
+ * 按后缀匹配会漏，所以这一支不看文件名、一律计入并删除。
+ */
+function walkCache(f: JFile | null, del: boolean, acc: number[], depth: number, withShots: boolean, force: boolean): void {
 	if (f == null) return
 	if (depth > 4) return
 	if (!f.exists()) return
 	if (f.isDirectory()) {
 		const list = f.listFiles()
 		if (list == null) return
+		const dirName = f.getName()
+		const forceSub = force || dirName == 'uni-download'
 		for (const item of list) {
-			walkCache(item, del, acc, depth + 1, withShots)
+			walkCache(item, del, acc, depth + 1, withShots, forceSub)
 		}
 		return
 	}
-	if (!cacheMatch(f.getName(), withShots)) return
+	if (!force && !cacheMatch(f.getName(), withShots)) return
 	acc[0] = acc[0] + f.length()
 	acc[1] = acc[1] + 1
 	if (del) {
@@ -934,10 +943,10 @@ function sweepDirs(del: boolean, withShots: boolean): string {
 	const ctx = UTSAndroid.getAppContext()
 	if (ctx == null) return '0,0'
 	const acc: number[] = [0, 0]
-	walkCache(ctx.getCacheDir(), del, acc, 0, withShots)
-	walkCache(ctx.getExternalCacheDir(), del, acc, 0, withShots)
-	walkCache(ctx.getFilesDir(), del, acc, 0, withShots)
-	walkCache(ctx.getExternalFilesDir(null), del, acc, 0, withShots)
+	walkCache(ctx.getCacheDir(), del, acc, 0, withShots, false)
+	walkCache(ctx.getExternalCacheDir(), del, acc, 0, withShots, false)
+	walkCache(ctx.getFilesDir(), del, acc, 0, withShots, false)
+	walkCache(ctx.getExternalFilesDir(null), del, acc, 0, withShots, false)
 	return acc[0].toString() + ',' + acc[1].toString()
 }
 
@@ -972,5 +981,41 @@ export function deleteFileQuiet(path: string): boolean {
 		return f.delete()
 	} catch (e) {
 		return false
+	}
+}
+
+/** 广播里用：清扫安装包与临时副本，返回 "字节数,文件数" */
+export function apkSweepOnInstall(): string {
+	return sweepDirs(true, false)
+}
+
+/**
+ * 安装完成广播接收器（静态注册见同目录 AndroidManifest.xml）。
+ *
+ * 这是「装完即删」的最早可靠时机：覆盖安装必然杀掉旧进程，下次启动的
+ * onLaunch 清扫要等用户再打开应用；而 PACKAGE_REPLACED 在安装器落盘完成
+ * 的那一刻就把进程拉起来，此时安装器已释放文件句柄，可以立即删。
+ * PACKAGE_ADDED 一并收：首次安装场景装完也能把安装包清掉。
+ *
+ * 只处理自己的包（manifest 用 ssp 限定，这里再兜一层）。
+ * 广播里任何异常都不能外抛，否则系统会判接收器崩溃。
+ */
+export class ApkSweepReceiver extends BroadcastReceiver {
+	constructor() {
+		super()
+	}
+
+	override onReceive(context: Context, intent: Intent): void {
+		try {
+			if (intent == null) return
+			const action = intent.getAction()
+			if (action == null) return
+			if (action != Intent.ACTION_PACKAGE_ADDED && action != Intent.ACTION_PACKAGE_REPLACED) return
+			const data = intent.getDataString()
+			if (data == null || data.indexOf('com.chaihu.watermarkx') < 0) return
+			sweepDirs(true, false)
+		} catch (e) {
+			// 静默：广播接收器不能抛
+		}
 	}
 }

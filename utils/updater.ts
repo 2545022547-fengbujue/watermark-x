@@ -23,7 +23,7 @@ const UPDATE_BASE = 'https://tencent-yunkaifa2026-d4a512fd020-1409644358.tcloudb
 import { logI, logW, logE } from './logger'
 import { startDownload } from './download-hub'
 // #ifdef APP-HARMONY
-import { hmOpenUrl } from '../uni_modules/wm-hm-compose'
+import { hmOpenUrl, hmMarketUpdate } from '../uni_modules/wm-hm-compose'
 // #endif
 
 /**
@@ -137,20 +137,25 @@ export function checkUpdate(): Promise<UpdateInfo | null> {
 /**
  * 下载并安装。两个平台能力完全不同，这里按平台分叉：
  *   Android：下 APK 交给系统安装器（download-hub 驱动弹层进度）。
- *   鸿蒙：installApk 不支持、系统也不允许普通应用静默装 hap，
- *         只能引导用户去浏览器下载，由系统确认安装。
+ *   鸿蒙：先走应用市场更新（市场托管下载安装，用户目录不留安装包）；
+ *         未上架或市场服务不可用才退回浏览器下载页。
  */
 export function downloadAndInstall(info: UpdateInfo): void {
 	// #ifdef APP-HARMONY
-	logI('UPD', '鸿蒙不走应用内安装，打开下载页: ' + HM_UPDATE_PAGE)
-	uni.showModal({
-		title: '更新到 ' + info.versionName,
-		content: '鸿蒙版需要在浏览器里下载安装包，点「去下载」后按提示安装。',
-		confirmText: '去下载',
-		cancelText: '稍后',
-		success: (r) => {
-			if (r.confirm) hmOpenUrl(HM_UPDATE_PAGE)
-		}
+	logI('UPD', '鸿蒙更新：优先应用市场')
+	hmMarketUpdate((code: string) => {
+		logI('UPD', '市场更新结果: ' + code)
+		// 市场升级框已弹出，交给市场走完
+		if (code === 'updating') return
+		uni.showModal({
+			title: '更新到 ' + info.versionName,
+			content: '鸿蒙版需要在浏览器里下载安装包，点「去下载」后按提示安装。',
+			confirmText: '去下载',
+			cancelText: '稍后',
+			success: (r) => {
+				if (r.confirm) hmOpenUrl(HM_UPDATE_PAGE)
+			}
+		})
 	})
 	// #endif
 	// #ifndef APP-HARMONY
