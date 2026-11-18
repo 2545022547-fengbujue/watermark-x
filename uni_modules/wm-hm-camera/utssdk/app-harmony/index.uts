@@ -1,15 +1,12 @@
 /**
  * 鸿蒙相机插件
  *
- * 目标：把鸿蒙原生的 XComponent 相机预览嵌进 uvue 页面。
+ * 目标：把鸿蒙原生的 XComponent 相机预览嵌进 uvue 页面，并提供拍照。
  *
  * 为什么这样做：uni-app x 的 <camera> 组件在鸿蒙不支持（官方兼容性表为 x），
  * 但鸿蒙原生具备完整的 Camera Kit 能力。官方给 uvue 提供的嵌入通道是
  * native-view + bindHarmonyWrappedBuilder（鸿蒙 4.61+），把 ArkTS 声明式 UI
  * 绑进页面区域，XComponent 就在这里面。
- *
- * 本版只做「预览」：拿 surfaceId -> 建 session -> start。
- * 拍照/变焦/对焦/前后摄在后续版本接，先把最容易错的预览链路单独验证。
  *
  * 所有 camera API 均对照本机 SDK 的 @ohos.multimedia.camera.d.ts：
  *   getCameraManager(context)                  : CameraManager
@@ -17,12 +14,20 @@
  *   createCameraInput(device)                  : CameraInput（open() 返回 Promise）
  *   getSupportedOutputCapability(device)       : CameraOutputCapability（previewProfiles/photoProfiles）
  *   createPreviewOutput(profile, surfaceId)    : PreviewOutput（同步返回）
+ *   createPhotoOutput(profile)                 : PhotoOutput（同步返回）
  *   createCaptureSession()                     : CaptureSession
  *   beginConfig() 同步 / addInput / addOutput / commitConfig() Promise / start() Promise
+ *   photoOutput.capture(setting)               : Promise<void>
+ *   photoOutput.on('photoAvailable', cb)       : AsyncCallback<Photo>
+ *   photo.main.getComponent(ComponentType.JPEG): Promise<Component>，byteBuffer 即 JPEG 字节
+ *   photoOutput.getPhotoRotation(deviceDegree) : ImageRotation（按设备角度算该转多少）
  */
 
 import { BuilderNode } from '@kit.ArkUI'
 import { camera } from '@kit.CameraKit'
+import { image } from '@kit.ImageKit'
+import { fileIo } from '@kit.CoreFileKit'
+import { BusinessError } from '@kit.BasicServicesKit'
 import { buildCameraView } from './builder.ets'
 import { HmCamOptions } from './builder.ets'
 
@@ -33,9 +38,14 @@ export class HmCamera {
 
 	private cameraInput: camera.CameraInput | null = null
 	private previewOutput: camera.PreviewOutput | null = null
+	private photoOutput: camera.PhotoOutput | null = null
 	private session: camera.CaptureSession | null = null
 	private starting: boolean = false
 	private facing: string = 'back'
+	private flash: string = 'off'
+	private zoom: number = 1
+	/** 外部设定的取景朝向（0/90/180/270），拍照时作为 rotation 依据 */
+	private deviceDegree: number = 0
 
 	constructor(element: UniNativeViewElement) {
 		this.$element = element
@@ -108,25 +118,145 @@ export class HmCamera {
 				await input.close()
 				return '设备无预览能力'
 			}
-			const previewOutput = mgr.createPreviewOutput(cap.previewProfiles[0], surfaceId)
+			// 预览取第一个（通常是 16:9 的屏幕比例档），拍照取分辨率最大的一档
+			let previewProfile = cap.previewProfiles[0]
+			for (let i = 1; i < cap.previewProfiles.length; i++) {
+				const p = cap.previewProfiles[i]
+				if (p.size.width * p.size.height > previewProfile.size.width * previewProfile.size.height) {
+					previewProfile = p
+				}
+			}
+			const previewOutput = mgr.createPreviewOutput(previewProfile, surfaceId)
+
+			let photoOutput: camera.PhotoOutput | null = null
+			if (cap.photoProfiles.length > 0) {
+				let best = cap.photoProfiles[0]
+				for (let i = 1; i < cap.photoProfiles.length; i++) {
+					const p = cap.photoProfiles[i]
+					if (p.size.width * p.size.height > best.size.width * best.size.height) {
+						best = p
+					}
+				}
+				photoOutput = mgr.createPhotoOutput(best)
+			}
 
 			const session = mgr.createCaptureSession()
 			session.beginConfig()
 			session.addInput(input)
 			session.addOutput(previewOutput)
+			if (photoOutput != null) {
+				session.addOutput(photoOutput)
+			}
 			await session.commitConfig()
 			await session.start()
 
 			this.cameraInput = input
 			this.previewOutput = previewOutput
+			this.photoOutput = photoOutput
 			this.session = session
-			return 'started surface=' + surfaceId + ' profile=' + cap.previewProfiles[0].size.width.toString() +
-				'x' + cap.previewProfiles[0].size.height.toString()
+
+			// 把页面侧已经设过的参数补上（先设值后 open 的情况）
+			if (this.zoom > 1) {
+				this.applyZoom(this.zoom)
+			}
+			if (this.flash !== 'off') {
+				this.applyFlash(this.flash)
+			}
+
+			let photoSize = 'none'
+			if (photoOutput != null && cap.photoProfiles.length > 0) {
+				photoSize = photoOutput.getPhotoRotation(0).toString()
+			}
+			return 'started surface=' + surfaceId + ' preview=' + previewProfile.size.width.toString() +
+				'x' + previewProfile.size.height.toString() + ' photoRot=' + photoSize
 		} catch (e) {
 			return 'open fail: ' + e
 		} finally {
 			this.starting = false
 		}
+	}
+
+	/**
+	 * 拍照。
+	 * 成功回调 (true, 沙箱内的 jpg 绝对路径, 'ok')；
+	 * 失败回调 (false, '', 原因)。
+	 */
+	takePhoto(callback: (ok: boolean, path: string, msg: string) => void): void {
+		this.takePhotoInner().then((r: string) => {
+			if (r.startsWith('ERR:')) {
+				callback(false, '', r.substring(4))
+			} else {
+				callback(true, r, 'ok')
+			}
+		})
+	}
+
+	private async takePhotoInner(): Promise<string> {
+		const out = this.photoOutput
+		if (out == null) {
+			return 'ERR:相机未启动或无拍照能力'
+		}
+		try {
+			const buf = await this.captureJpeg(out)
+			const ctx = UTSHarmony.getUIAbilityContext()
+			const outPath = ctx.cacheDir + '/wm_shot_' + Date.now().toString() + '.jpg'
+			const file = fileIo.openSync(outPath,
+				fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC)
+			fileIo.writeSync(file.fd, buf)
+			fileIo.closeSync(file)
+			return outPath
+		} catch (e) {
+			return 'ERR:' + e
+		}
+	}
+
+	/** 触发一次拍照并等 JPEG 字节。监听是一次性的，拿到就 off。 */
+	private captureJpeg(out: camera.PhotoOutput): Promise<ArrayBuffer> {
+		return new Promise<ArrayBuffer>((resolve, reject) => {
+			let done = false
+			const handler = (err: BusinessError, photo: camera.Photo): void => {
+				if (done) {
+					return
+				}
+				done = true
+				try {
+					out.off('photoAvailable', handler)
+				} catch (x) {
+					// off 失败不影响取图
+				}
+				if (err != null) {
+					reject(new Error('photoAvailable err ' + err.code.toString()))
+					return
+				}
+				photo.main.getComponent(image.ComponentType.JPEG).then((comp: image.Component) => {
+					const data = comp.byteBuffer
+					photo.release()
+					resolve(data)
+				}).catch((e: BusinessError) => {
+					photo.release()
+					reject(new Error('getComponent fail ' + e.code.toString()))
+				})
+			}
+			out.on('photoAvailable', handler)
+
+			const setting: camera.PhotoCaptureSetting = {
+				quality: camera.QualityLevel.QUALITY_LEVEL_HIGH,
+				rotation: out.getPhotoRotation(this.deviceDegree)
+			}
+			out.capture(setting).then(() => {
+				console.log('[HMCAM] capture triggered rotation=' + this.deviceDegree.toString())
+			}).catch((e: BusinessError) => {
+				if (!done) {
+					done = true
+					try {
+						out.off('photoAvailable', handler)
+					} catch (x) {
+						// 清理失败不影响错误上报
+					}
+					reject(new Error('capture fail ' + e.code.toString()))
+				}
+			})
+		})
 	}
 
 	/** 停止并释放（页面隐藏/销毁必须调，否则相机被占用） */
@@ -142,6 +272,10 @@ export class HmCamera {
 				await this.session.stop()
 				await this.session.release()
 				this.session = null
+			}
+			if (this.photoOutput != null) {
+				await this.photoOutput.release()
+				this.photoOutput = null
 			}
 			if (this.previewOutput != null) {
 				await this.previewOutput.release()
@@ -161,11 +295,68 @@ export class HmCamera {
 	status(): string {
 		const bound = this.builder != null ? 'bound' : 'null'
 		const running = this.session != null ? 'running' : 'idle'
-		return bound + '/' + running + '/facing=' + this.facing
+		const canPhoto = this.photoOutput != null ? 'photo' : 'nophoto'
+		return bound + '/' + running + '/' + canPhoto + '/facing=' + this.facing
 	}
 
-	/** 切换前后摄（下一版接，先保留接口） */
+	/** 变焦。超出支持范围由系统侧裁剪，失败只记日志不抛。 */
+	setZoom(ratio: number): void {
+		this.zoom = ratio
+		this.applyZoom(ratio)
+	}
+
+	private applyZoom(ratio: number): void {
+		const s = this.session
+		if (s == null) {
+			return
+		}
+		try {
+			s.setZoomRatio(ratio)
+		} catch (e) {
+			console.log('[HMCAM] setZoomRatio fail: ' + e)
+		}
+	}
+
+	/** 闪光灯：off / on / auto / torch，与页面 flashMode 取值一致 */
+	setFlash(mode: string): void {
+		this.flash = mode
+		this.applyFlash(mode)
+	}
+
+	private applyFlash(mode: string): void {
+		const s = this.session
+		if (s == null) {
+			return
+		}
+		try {
+			if (mode === 'on') {
+				s.setFlashMode(camera.FlashMode.FLASH_MODE_OPEN)
+			} else if (mode === 'auto') {
+				s.setFlashMode(camera.FlashMode.FLASH_MODE_AUTO)
+			} else if (mode === 'torch') {
+				s.setFlashMode(camera.FlashMode.FLASH_MODE_ALWAYS_OPEN)
+			} else {
+				s.setFlashMode(camera.FlashMode.FLASH_MODE_CLOSE)
+			}
+		} catch (e) {
+			console.log('[HMCAM] setFlashMode fail: ' + e)
+		}
+	}
+
+	/** 拍照时的图像旋转基准（0/90/180/270），页面按握持方向传 */
+	setDeviceDegree(deg: number): void {
+		this.deviceDegree = deg
+	}
+
+	/** 切换前后摄：需要重建会话，先关再开 */
 	setFacing(facing: string): void {
+		if (this.facing === facing) {
+			return
+		}
 		this.facing = facing
+		this.closeInner().then((msg: string) => {
+			console.log('[HMCAM] reopen for facing=' + facing + ' (' + msg + ')')
+			this.open()
+		})
 	}
 }

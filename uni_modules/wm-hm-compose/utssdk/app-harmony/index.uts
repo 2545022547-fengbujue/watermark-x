@@ -109,6 +109,43 @@ function boxH(font: number): number {
 	return font * 1.2
 }
 
+/**
+ * 把页面给的图片路径翻译成 image.createImageSource 认得的绝对路径。
+ *
+ * 页面上的路径来自三种来源，格式各不相同：
+ *   1. 自拍插件写入的沙箱缓存 -> 已是 /data/... 绝对路径，直接用
+ *   2. uni.chooseImage（系统相机）-> 可能带 file:// 前缀
+ *   3. uni 的相对路径写法（如 _doc/xxx）-> 需要拼沙箱目录
+ * 鸿蒙原生解码只认绝对路径，这里统一收口，避免因路径格式让整条合成链路失败。
+ */
+function resolveImagePath(p: string): string {
+	let s = p
+	if (s.startsWith('file://')) {
+		s = s.substring(7)
+	}
+	if (s.startsWith('/')) {
+		return s
+	}
+	// 去掉 uni 的私有前缀再拼沙箱目录
+	const prefixes = ['_doc/', '_doc', '_downloads/', '_downloads', '_www/', '_www']
+	for (let i = 0; i < prefixes.length; i++) {
+		const pre = prefixes[i]
+		if (s.startsWith(pre)) {
+			s = s.substring(pre.length)
+			break
+		}
+	}
+	const ctx = UTSHarmony.getUIAbilityContext()
+	if (s.startsWith('cache/')) {
+		return ctx.cacheDir + s.substring(5)
+	}
+	if (s.startsWith('files/')) {
+		return ctx.filesDir + s.substring(5)
+	}
+	// 兜底：先按缓存目录找，找不到时 createImageSource 会返回 null，由上层报错
+	return ctx.cacheDir + '/' + s
+}
+
 /** 字框内垂直居中取基线（ascent 为负值，所以这里是加） */
 function baselineOf(font: drawing.Font, boxTop: number, hBox: number): number {
 	const m = font.getMetrics()
@@ -138,9 +175,9 @@ async function doCompose(srcPath: string, specJson: string): Promise<ComposeResu
 			return { ok: false, msg: 'spec 解析失败（非法 JSON）', path: '' } as ComposeResult
 		}
 
-		const source = image.createImageSource(srcPath)
+		const source = image.createImageSource(resolveImagePath(srcPath))
 		if (source == null) {
-			return { ok: false, msg: '照片打开失败', path: '' } as ComposeResult
+			return { ok: false, msg: '照片打开失败: ' + srcPath, path: '' } as ComposeResult
 		}
 
 		// EXIF 方向：鸿蒙解码不会自动扶正，必须自己读
@@ -260,7 +297,7 @@ export function hmDecodeProbe(srcPath: string, callback: (r: string) => void): v
 
 async function probe(srcPath: string): Promise<string> {
 	try {
-		const source = image.createImageSource(srcPath)
+		const source = image.createImageSource(resolveImagePath(srcPath))
 		const pm = await source.createPixelMap()
 		const info = pm.getImageInfoSync()
 		const packer = image.createImagePacker()

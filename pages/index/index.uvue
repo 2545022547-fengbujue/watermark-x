@@ -10,9 +10,15 @@
 				<text class="ghost-t">系统相机</text>
 			</view>
 
-			<!-- 辅助：软件内实时取景（默认不显示，交给系统相机） -->
+			<!-- 辅助：软件内实时取景。
+				 鸿蒙走 native-view 绑定的 XComponent + Camera Kit（uni-app x 的 camera
+				 组件在鸿蒙不支持，但原生具备完整相机能力）；其余平台仍是 camera 组件。 -->
 			<view v-if="photo.length === 0 && camMode === 'inapp'" id="cambox" class="cam-box" :style="camBoxStyle"
 				@tap="onCamTap" @touchstart="onCamTouch" @touchmove="onCamTouchMove" @touchend="onCamTouchEnd" @touchcancel="onCamTouchEnd">
+				<!-- #ifdef APP-HARMONY -->
+				<native-view id="hmcam" class="cam" @init="onHmCamInit"></native-view>
+				<!-- #endif -->
+				<!-- #ifndef APP-HARMONY -->
 				<camera
 					id="cam"
 					class="cam"
@@ -23,6 +29,7 @@
 					@initdone="onCamInit"
 					@error="onCamError"
 				></camera>
+				<!-- #endif -->
 
 				<!-- 叠加层代理：uvue 自绘的取景叠加元素（水印/网格/水平仪）放这里，
 					 横握时由这一层做尺寸互换+旋转——camera 是原生渲染层不吃 transform，
@@ -313,21 +320,12 @@
 	 * 选择持久化在 camModeInapp（'1'=软件取景，'0'=系统相机）：设置页开关与
 	 * 首页按钮都会写入，首页 onShow 时按存储值对齐，两处入口永远一致。
 	 */
-	// #ifdef APP-ANDROID
-	const camMode = ref(uni.getStorageSync('camModeInapp') !== '0' ? 'inapp' : 'system')
-	// #endif
-	// #ifdef APP-HARMONY
 	/**
-	 * 鸿蒙固定系统相机。
-	 *
-	 * 依据：uni-app x 官方兼容性表里 camera 组件与 uni.createCameraContext 在
-	 * HarmonyOS 一栏都是 x（不支持），软件取景这条路在鸿蒙没有实现。
-	 * 系统相机走 uni.chooseImage({sizeType:['original'],sourceType:['camera']})，
-	 * 鸿蒙自 4.61 起支持，能拿到原图，出图方向由系统负责，我们只管合成水印。
-	 * 要恢复实时预览必须另写 app-harmony 相机插件（@ohos.multimedia.camera）。
+	 * 鸿蒙的软件取景不是 <camera> 组件，而是 native-view 绑定的鸿蒙原生 XComponent
+	 * （Camera Kit 预览），见下方 onHmCamInit。所以两端语义一致：默认 inapp。
+	 * 若鸿蒙侧相机启动失败，会自动退回 system 并提示，不会卡在无画面的取景框。
 	 */
-	const camMode = ref('system')
-	// #endif
+	const camMode = ref(uni.getStorageSync('camModeInapp') !== '0' ? 'inapp' : 'system')
 
 	/** 系统相机提示弹窗 */
 	const showCamTip = ref(false)
@@ -854,6 +852,10 @@
 		// #ifdef APP-ANDROID
 		setPreviewRotation(deg, (_r) => {})
 		// #endif
+		// #ifdef APP-HARMONY
+		// 鸿蒙这边角度只影响拍照时的 EXIF 方向（预览画面由 XComponent 自己铺满）
+		if (hmCam != null) hmCam.setDeviceDegree(deg)
+		// #endif
 	})
 
 	onReady(() => {
@@ -916,6 +918,9 @@
 		// #ifdef APP-ANDROID
 		enableVolumeShutter(false, (_r) => {})
 		// #endif
+		// #ifdef APP-HARMONY
+		releaseHmCam()
+		// #endif
 	})
 
 	/** 用加速度计判断横竖握持：横向时 X 轴的重力分量占优，纵向时 Y 轴占优 */
@@ -977,22 +982,29 @@
 		}
 		// 从其他页面回来时恢复音量键快门（onHide 里关掉了）
 		applyVolKey()
+		// #ifdef APP-HARMONY
+		// 回页面时把相机会话重新拉起来（onHide 里关过）
+		if (hmCam != null && camMode.value === 'inapp') {
+			hmCam.open()
+		}
+		// #endif
 		// 设置页可能改过相机方式：按存储值对齐（没改过则与当前一致，无动作）
-		// 鸿蒙没有软件取景，camMode 恒为 system，不读存储（否则旧机器的 '1' 会切回 inapp）
-		// #ifdef APP-ANDROID
 		const want = uni.getStorageSync('camModeInapp') !== '0' ? 'inapp' : 'system'
 		if (camMode.value !== want) {
 			camMode.value = want
 			setTimeout(() => measureStage(), 150)
 			applyVolKey()
 		}
-		// #endif
 	})
 
 	// 离开页面（如地图选点）时关掉音量键快门，防止在其他页面误触快门
 	onHide(() => {
 		// #ifdef APP-ANDROID
 		enableVolumeShutter(false, (_r) => {})
+		// #endif
+		// #ifdef APP-HARMONY
+		// 释放摄像头：留在后台占着相机会让别的应用打不开，也白耗电
+		pauseHmCam()
 		// #endif
 	})
 
@@ -1060,31 +1072,119 @@
 
 	/** 系统相机 / 软件取景 切换 */
 	function toggleCamMode(): void {
-		// #ifdef APP-HARMONY
-		// 鸿蒙没有软件取景（camera 组件不支持），开关不生效，只提示
-		toast('鸿蒙版使用系统相机')
-		// #endif
-		// #ifndef APP-HARMONY
 		const isInapp = camMode.value === 'inapp'
 		logI('CAMDIAG', '切模式 当前=' + camMode.value + ' type=' + typeof camMode.value + ' isInapp=' + (isInapp ? '1' : '0') + ' busy=' + (busy.value ? '1' : '0'))
+		// 切离软件取景时把鸿蒙相机会话关掉，别让摄像头一直被占着
+		// #ifdef APP-HARMONY
+		if (isInapp) pauseHmCam()
+		// #endif
 		camMode.value = isInapp ? 'system' : 'inapp'
 		uni.setStorageSync('camModeInapp', camMode.value === 'inapp' ? '1' : '0')
 		setTimeout(() => measureStage(), 150)
 		applyVolKey()
 		// 切换到哪个模式直接由上面的判定得出，不再二次读值比较
 		toast(isInapp ? '系统相机：开' : '软件相机：开')
-		// #endif
 	}
 
 	function onCamError(e: any): void {
 		uni.showToast({ title: '相机不可用：' + e.detail.errMsg, icon: 'none', duration: 3000 })
 	}
 
+	// ---------- 鸿蒙相机（native-view + Camera Kit）----------
+	// #ifdef APP-HARMONY
+	/**
+	 * 鸿蒙原生相机实例。native-view 的 @init 里创建，之后由它直接跟 Camera Kit 打交道。
+	 * 生命周期跟着页面走：onHide 只关会话（释放摄像头），onUnload 一并丢弃实例。
+	 */
+	let hmCam: HmCamera | null = null
+	/** 会话是否真的在跑。没跑起来时快门退回系统相机，不让用户对着黑框按快门 */
+	let hmCamReady = false
+
+	function onHmCamInit(e: any): void {
+		const el = e.detail.element as UniNativeViewElement
+		logI('HMCAM', 'native-view init')
+		// 从系统相机切回软件取景时 v-if 会重建节点，旧实例要先释放，否则摄像头被占住
+		if (hmCam != null) {
+			hmCam.close()
+			hmCam = null
+		}
+		hmCamReady = false
+		hmCam = new HmCamera(el)
+		hmCam.setDeviceDegree(uiRotate.value)
+		if (flashMode.value !== 'auto') hmCam.setFlash(flashMode.value)
+		hmCam.open()
+		// 3 秒后复查：surface 迟迟不就绪、或设备无可用摄像头时，会话停在 idle。
+		// 这时退回系统相机并说明原因——比留一个黑取景框强。
+		setTimeout(() => {
+			if (hmCam == null) return
+			const st = hmCam.status()
+			logI('HMCAM', 'status=' + st)
+			hmCamReady = st.indexOf('/running/') >= 0
+			if (!hmCamReady && camMode.value === 'inapp') {
+				logW('HMCAM', '原生相机未启动，退回系统相机')
+				camMode.value = 'system'
+				uni.setStorageSync('camModeInapp', '0')
+				uni.showToast({ title: '实时取景不可用，已切换系统相机', icon: 'none', duration: 2500 })
+			}
+		}, 3000)
+	}
+
+	/** 关会话但保留实例：从其他页面回来还能再 open */
+	function pauseHmCam(): void {
+		hmCamReady = false
+		if (hmCam != null) hmCam.close()
+	}
+
+	/** 彻底丢弃（页面销毁） */
+	function releaseHmCam(): void {
+		hmCamReady = false
+		if (hmCam != null) {
+			hmCam.close()
+			hmCam = null
+		}
+	}
+
+	/**
+	 * 鸿蒙软件快门：原生 Camera Kit 拍一张 JPEG 落到沙箱，再走统一的收图链路。
+	 * 旋转基准传当前握持角，由 getPhotoRotation 折算成 EXIF 方向。
+	 */
+	function shootInAppHm(): void {
+		shotLandscape.value = devLandscape.value
+		if (hmCam == null) {
+			busy.value = false
+			uni.showToast({ title: '相机未就绪', icon: 'none' })
+			return
+		}
+		// 就绪与否交给插件判断（它知道会话和拍照流有没有真的建好），
+		// 页面这边的 hmCamReady 只是给 3 秒复查用的旁证
+		hmCam.setDeviceDegree(uiRotate.value)
+		hmCam.takePhoto((ok: boolean, path: string, msg: string) => {
+			if (!ok) {
+				busy.value = false
+				logE('HMCAM', '拍照失败: ' + msg)
+				uni.showToast({ title: '拍照失败：' + msg, icon: 'none', duration: 2500 })
+				return
+			}
+			logI('HMCAM', '拍照落盘: ' + path)
+			rawPath.value = path
+			// 与软件取景同口径：像素方向跟设备走，用宽高比对一次
+			adoptPhoto(path, true)
+		})
+	}
+	// #endif
+
 	function switchCam(): void {
 		facing.value = facing.value === 'back' ? 'front' : 'back'
 		// 前后摄的 maxZoom 不同，组件会重新 initdone；变焦倍数回到 1x
 		zoomVal.value = 1
 		pinchDist = 0
+		// #ifdef APP-HARMONY
+		// 鸿蒙没有 initdone 回调，切朝向要重建会话；倍数也一并复位
+		if (hmCam != null) {
+			hmCam.setZoom(1)
+			hmCam.setFacing(facing.value)
+		}
+		// #endif
 		toast(facing.value === 'front' ? '前置摄像头' : '后置摄像头')
 	}
 
@@ -1117,6 +1217,9 @@
 		else if (flashMode.value === 'on') flashMode.value = 'off'
 		else flashMode.value = 'auto'
 		logI('UI', '闪光灯切到 ' + flashMode.value)
+		// #ifdef APP-HARMONY
+		if (hmCam != null) hmCam.setFlash(flashMode.value)
+		// #endif
 		let label = '自动'
 		if (flashMode.value === 'on') label = '开'
 		else if (flashMode.value === 'off') label = '关'
@@ -1218,7 +1321,12 @@
 		if (z != zoomVal.value) {
 			zoomVal.value = z
 			try {
+				// #ifdef APP-HARMONY
+				if (hmCam != null) hmCam.setZoom(z)
+				// #endif
+				// #ifndef APP-HARMONY
 				if (camCtx != null) camCtx.setZoom({ zoom: z })
+				// #endif
 				zoomTag.value = true
 				if (zoomTagTimer >= 0) clearTimeout(zoomTagTimer)
 				zoomTagTimer = setTimeout(() => {
@@ -1561,6 +1669,11 @@
 		busy.value = true
 		shutterFeedback()
 
+		// #ifdef APP-HARMONY
+		shootInAppHm()
+		// #endif
+
+		// #ifndef APP-HARMONY
 		const ctx = uni.createCameraContext()
 		logI('CAMDIAG', '软件快门 ctx=' + (ctx != null ? 'ok' : 'null'))
 		if (ctx == null) {
@@ -1590,6 +1703,7 @@
 				uni.showToast({ title: '拍照失败：' + e.errMsg, icon: 'none' })
 			}
 		})
+		// #endif
 	}
 
 	/**
