@@ -28,6 +28,7 @@ import { camera } from '@kit.CameraKit'
 import { image } from '@kit.ImageKit'
 import { fileIo } from '@kit.CoreFileKit'
 import { BusinessError } from '@kit.BasicServicesKit'
+import { abilityAccessCtrl, Permissions } from '@kit.AbilityKit'
 import { buildCameraView } from './builder.ets'
 import { HmCamOptions } from './builder.ets'
 
@@ -46,6 +47,11 @@ export class HmCamera {
 	private zoom: number = 1
 	/** 外部设定的取景朝向（0/90/180/270），拍照时作为 rotation 依据 */
 	private deviceDegree: number = 0
+	/** 最近一次 open 的结果，页面据此区分「没权限」和「设备无相机」 */
+	private lastMsg: string = 'idle'
+	/** 取景框宽高（像素），用来挑比例最接近的预览档，避免画面被拉伸 */
+	private viewW: number = 0
+	private viewH: number = 0
 
 	constructor(element: UniNativeViewElement) {
 		this.$element = element
@@ -74,9 +80,34 @@ export class HmCamera {
 		return ''
 	}
 
+	/**
+	 * 申请相机权限。
+	 * ohos.permission.CAMERA 是 user_grant 权限：只在 module.json5 里声明不够，
+	 * 运行时必须弹一次授权框，否则 createCameraInput().open() 直接失败。
+	 * 用户拒绝过时不会重复弹框，直接返回失败，由调用方提示。
+	 */
+	private async ensureCameraPermission(): Promise<boolean> {
+		try {
+			const ctx = UTSHarmony.getUIAbilityContext()
+			const at = abilityAccessCtrl.createAtManager()
+			const perms: Permissions[] = ['ohos.permission.CAMERA']
+			const res = await at.requestPermissionsFromUser(ctx, perms)
+			const codes = res.authResults
+			if (codes.length > 0 && codes[0] === 0) {
+				return true
+			}
+			console.log('[HMCAM] 相机权限未授予, authResults=' + JSON.stringify(codes))
+			return false
+		} catch (e) {
+			console.log('[HMCAM] 权限申请异常: ' + e)
+			return false
+		}
+	}
+
 	/** 启动预览（幂等：已启动或正在启动时直接返回） */
 	open(): void {
 		this.openInner().then((msg: string) => {
+			this.lastMsg = msg
 			console.log('[HMCAM] open -> ' + msg)
 		})
 	}
@@ -87,6 +118,12 @@ export class HmCamera {
 		}
 		this.starting = true
 		try {
+			// 权限先问，没权限连摄像头都打不开，尽早返回便于页面提示
+			const granted = await this.ensureCameraPermission()
+			if (!granted) {
+				return 'PERM:相机权限被拒绝'
+			}
+
 			const surfaceId = await this.waitSurfaceId()
 			if (surfaceId.length === 0) {
 				return 'surfaceId 为空（XComponent 未就绪）'
@@ -118,11 +155,23 @@ export class HmCamera {
 				await input.close()
 				return '设备无预览能力'
 			}
-			// 预览取第一个（通常是 16:9 的屏幕比例档），拍照取分辨率最大的一档
+			// 预览档：按取景框比例挑最接近的一档。取最接近而不是最大，
+			// 是因为 surface 会按自己的尺寸铺满，比例差得越多画面变形越明显。
+			// 比较口径统一用「长边/短边」：取景框是竖的、profile 通常是横的，
+			// 直接比宽高比会把竖屏算成 0.56，与任何 profile 都对不上。
 			let previewProfile = cap.previewProfiles[0]
-			for (let i = 1; i < cap.previewProfiles.length; i++) {
+			const targetRatio = (this.viewW > 0 && this.viewH > 0)
+				? Math.max(this.viewW, this.viewH) / Math.min(this.viewW, this.viewH)
+				: Math.max(previewProfile.size.width, previewProfile.size.height) /
+					Math.min(previewProfile.size.width, previewProfile.size.height)
+			let bestDiff = -1
+			for (let i = 0; i < cap.previewProfiles.length; i++) {
 				const p = cap.previewProfiles[i]
-				if (p.size.width * p.size.height > previewProfile.size.width * previewProfile.size.height) {
+				const longSide = Math.max(p.size.width, p.size.height)
+				const shortSide = Math.min(p.size.width, p.size.height)
+				const diff = Math.abs(longSide / shortSide - targetRatio)
+				if (bestDiff < 0 || diff < bestDiff) {
+					bestDiff = diff
 					previewProfile = p
 				}
 			}
@@ -296,7 +345,7 @@ export class HmCamera {
 		const bound = this.builder != null ? 'bound' : 'null'
 		const running = this.session != null ? 'running' : 'idle'
 		const canPhoto = this.photoOutput != null ? 'photo' : 'nophoto'
-		return bound + '/' + running + '/' + canPhoto + '/facing=' + this.facing
+		return bound + '/' + running + '/' + canPhoto + '/facing=' + this.facing + '/msg=' + this.lastMsg
 	}
 
 	/** 变焦。超出支持范围由系统侧裁剪，失败只记日志不抛。 */
@@ -346,6 +395,15 @@ export class HmCamera {
 	/** 拍照时的图像旋转基准（0/90/180/270），页面按握持方向传 */
 	setDeviceDegree(deg: number): void {
 		this.deviceDegree = deg
+	}
+
+	/**
+	 * 取景框尺寸（像素）。用于挑选比例最接近的预览档，避免画面被拉伸。
+	 * 页面在首次测量到取景框后调用；会话已建立时不再切换（切档要重建会话）。
+	 */
+	setViewSize(w: number, h: number): void {
+		this.viewW = w
+		this.viewH = h
 	}
 
 	/** 切换前后摄：需要重建会话，先关再开 */

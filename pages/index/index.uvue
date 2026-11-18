@@ -1110,6 +1110,11 @@
 		}
 		hmCamReady = false
 		hmCam = new HmCamera(el)
+		// 取景框尺寸决定挑哪一档预览比例；测量还没跑完时传 0，插件会退回默认档
+		const b = camBox.value
+		if (b.length >= 2 && b[0] > 0 && b[1] > 0) {
+			hmCam.setViewSize(b[0], b[1])
+		}
 		hmCam.setDeviceDegree(uiRotate.value)
 		if (flashMode.value !== 'auto') hmCam.setFlash(flashMode.value)
 		hmCam.open()
@@ -1121,10 +1126,16 @@
 			logI('HMCAM', 'status=' + st)
 			hmCamReady = st.indexOf('/running/') >= 0
 			if (!hmCamReady && camMode.value === 'inapp') {
-				logW('HMCAM', '原生相机未启动，退回系统相机')
+				// 区分「没给权限」和「设备/能力问题」，提示才有指导意义
+				const isPerm = st.indexOf('PERM:') >= 0
+				logW('HMCAM', '原生相机未启动，退回系统相机' + (isPerm ? '（权限被拒）' : ''))
 				camMode.value = 'system'
 				uni.setStorageSync('camModeInapp', '0')
-				uni.showToast({ title: '实时取景不可用，已切换系统相机', icon: 'none', duration: 2500 })
+				uni.showToast({
+					title: isPerm ? '未授予相机权限，已切换系统相机' : '实时取景不可用，已切换系统相机',
+					icon: 'none',
+					duration: 2500
+				})
 			}
 		}, 3000)
 	}
