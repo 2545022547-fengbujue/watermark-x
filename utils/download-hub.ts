@@ -2,10 +2,10 @@ import { ref } from 'vue'
 import { logI, logW, logE } from './logger'
 import type { UpdateInfo } from './updater'
 // #ifdef APP-ANDROID
-import { updateDownloadNotification, cancelDownloadNotification, openExternalUrl, apkCacheSweep } from '../uni_modules/wm-amap-location'
+import { updateDownloadNotification, cancelDownloadNotification, openExternalUrl, apkCacheSweep, startupSweep } from '../uni_modules/wm-amap-location'
 // #endif
 // #ifdef APP-HARMONY
-import { hmCleanCache, hmCacheStat } from '../uni_modules/wm-hm-compose'
+import { hmCleanCache, hmCacheStat, hmStartupSweep } from '../uni_modules/wm-hm-compose'
 // #endif
 
 /**
@@ -280,7 +280,7 @@ function onFail(errMsg: string): void {
  * 清理更新残留 APK。
  *
  * 触发时机（用户 2026-11-15 要求「安装完即删」的落地方式）：
- * 1. 新版本首次启动（App onLaunch）——覆盖安装必然重启应用，此刻上次下载的
+ * 1. 新版本首次启动（App onLaunch，atLaunch=true）——覆盖安装必然重启应用，此刻上次下载的
  *    安装包已装完，立即删除（安装器读文件期间物理上不能删，这是最早可靠时机）；
  * 2. 每次开始下载前——兜底清理失败残片。
  *
@@ -288,21 +288,33 @@ function onFail(errMsg: string): void {
  * uni.downloadFile 无论是否传 filePath，都先在 externalCacheDir/uni-download/
  * 写临时文件再拷到目标路径，这份副本 25MB/次且框架不清——用户实测 APK 仍在累积。
  * 该目录 JS 拿不到，交给原生 apkCacheSweep 递归扫（私有目录，不需要存储权限）。
+ *
+ * 2026-11-18 扩围：扫的不再只有 .apk。水印合成的中间图（wm_compose_*）每保存一张
+ * 就留一份全尺寸 JPEG，之前从不回收，几十张就是几百 MB。启动时额外连带上一会话
+ * 遗留的相机快照（wm_shot_*）——那时没有任何照片被引用，删了不影响界面。
  */
-export function cleanStaleApk(): void {
+export function cleanStaleApk(atLaunch: boolean = false): void {
 	// #ifdef APP-ANDROID
-	const raw = apkCacheSweep(true)
+	const raw = atLaunch ? startupSweep() : apkCacheSweep(true)
 	const parts = raw.split(',')
 	if (parts.length === 2) {
 		const bytes = parseInt(parts[0])
 		const count = parseInt(parts[1])
 		if (!isNaN(count) && count > 0 && !isNaN(bytes)) {
-			logI('UPD', '已清理更新包 ' + count.toString() + ' 个 (' + mb(bytes) + ' MB)')
+			logI('UPD', '已清理缓存残留 ' + count.toString() + ' 个 (' + mb(bytes) + ' MB)')
 		}
 	}
 	// #endif
+	// #ifdef APP-HARMONY
+	// 鸿蒙没有 APK 可清，对应的是合成中间图与上一会话遗留的快照
+	if (atLaunch) {
+		const n = hmStartupSweep()
+		if (n > 0) logI('UPD', '启动清理鸿蒙缓存 ' + n.toString() + ' 个文件')
+	}
+	// #endif
+	// #ifdef APP-ANDROID
 	const fsm = uni.getFileSystemManager()
-	// 1) 固定下载目录：全清（固定路径覆盖式下载，目录里只可能有失败残片）
+	// 固定下载目录：全清（固定路径覆盖式下载，目录里只可能有失败残片）
 	try {
 		const names = fsm.readdirSync(APK_DIR)
 		for (const name of names) {
@@ -316,6 +328,7 @@ export function cleanStaleApk(): void {
 	} catch (e) {
 		// 目录不存在 = 无残留，正常
 	}
+	// #endif
 }
 
 /** 当前私有目录里的更新包残留（字节 / 个数），供设置页显示 */

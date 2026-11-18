@@ -892,8 +892,21 @@ export function openExternalUrl(url: string): boolean {
  * 所以不会有权限弹窗——没有权限申请是正常的，不是没做成。
  */
 
-/** 递归找 *.apk；depth 限 4 层，避免扫到深层媒体目录 */
-function walkApk(f: JFile | null, del: boolean, acc: number[], depth: number): void {
+/**
+ * 缓存命中规则。三类都算垃圾：更新包 .apk、下载残片 .tmp、水印合成中间图 wm_compose_*。
+ * withShots 额外纳入相机快照 wm_shot_*——只在启动时用：那一刻还没人打开照片，
+ * 上一会话遗留的快照必然作废。设置页清理不带它，否则会删掉用户正在编辑的那张。
+ */
+function cacheMatch(name: string, withShots: boolean): boolean {
+	if (name.endsWith('.apk')) return true
+	if (name.endsWith('.tmp')) return true
+	if (name.startsWith('wm_compose_')) return true
+	if (withShots && name.startsWith('wm_shot_')) return true
+	return false
+}
+
+/** 递归扫私有目录；depth 限 4 层，避免扫到深层媒体目录 */
+function walkCache(f: JFile | null, del: boolean, acc: number[], depth: number, withShots: boolean): void {
 	if (f == null) return
 	if (depth > 4) return
 	if (!f.exists()) return
@@ -901,12 +914,11 @@ function walkApk(f: JFile | null, del: boolean, acc: number[], depth: number): v
 		const list = f.listFiles()
 		if (list == null) return
 		for (const item of list) {
-			walkApk(item, del, acc, depth + 1)
+			walkCache(item, del, acc, depth + 1, withShots)
 		}
 		return
 	}
-	const name = f.getName()
-	if (!name.endsWith('.apk')) return
+	if (!cacheMatch(f.getName(), withShots)) return
 	acc[0] = acc[0] + f.length()
 	acc[1] = acc[1] + 1
 	if (del) {
@@ -918,17 +930,47 @@ function walkApk(f: JFile | null, del: boolean, acc: number[], depth: number): v
 	}
 }
 
-/**
- * 扫描四处私有目录里的 APK；del=true 时顺带删除。
- * 返回 "字节数,文件数"，交给页面格式化显示。
- */
-export function apkCacheSweep(del: boolean): string {
+function sweepDirs(del: boolean, withShots: boolean): string {
 	const ctx = UTSAndroid.getAppContext()
 	if (ctx == null) return '0,0'
 	const acc: number[] = [0, 0]
-	walkApk(ctx.getCacheDir(), del, acc, 0)
-	walkApk(ctx.getExternalCacheDir(), del, acc, 0)
-	walkApk(ctx.getFilesDir(), del, acc, 0)
-	walkApk(ctx.getExternalFilesDir(null), del, acc, 0)
+	walkCache(ctx.getCacheDir(), del, acc, 0, withShots)
+	walkCache(ctx.getExternalCacheDir(), del, acc, 0, withShots)
+	walkCache(ctx.getFilesDir(), del, acc, 0, withShots)
+	walkCache(ctx.getExternalFilesDir(null), del, acc, 0, withShots)
 	return acc[0].toString() + ',' + acc[1].toString()
+}
+
+/**
+ * 扫描四处私有目录里的缓存文件；del=true 时顺带删除（不含相机快照）。
+ * 返回 "字节数,文件数"，交给页面格式化显示。
+ */
+export function apkCacheSweep(del: boolean): string {
+	return sweepDirs(del, false)
+}
+
+/**
+ * 启动清理：在 apkCacheSweep 口径上再算上相机快照。
+ * 覆盖安装后重启、上一次异常退出，都会留下 wm_shot_* 全尺寸照片（单张 3-10MB）。
+ * 启动这一刻还没有任何照片被引用，删了不会影响界面。
+ */
+export function startupSweep(): string {
+	return sweepDirs(true, true)
+}
+
+/**
+ * 删单个文件。合成中间图在入相册成功后立刻删，不必等下次启动——
+ * 一次保存留一张全尺寸 JPEG，几十张就是几百 MB（2026-11-15 那轮 548MB 的同类问题）。
+ * 返回 true 表示文件确实被删除。
+ */
+export function deleteFileQuiet(path: string): boolean {
+	if (path.length === 0) return false
+	try {
+		const f = new JFile(path)
+		if (!f.exists()) return false
+		if (f.isDirectory()) return false
+		return f.delete()
+	} catch (e) {
+		return false
+	}
 }

@@ -233,10 +233,10 @@
 	import { takeMapPick } from '../../utils/store'
 	import { logI, logW, logE } from '../../utils/logger'
 	// #ifdef APP-ANDROID
-	import { writeExif, composeWatermark, saveToGallery, ComposeSpec, focusAt, enableVolumeShutter, setPreviewRotation } from '../../uni_modules/wm-amap-location'
+	import { writeExif, composeWatermark, saveToGallery, ComposeSpec, focusAt, enableVolumeShutter, setPreviewRotation, deleteFileQuiet } from '../../uni_modules/wm-amap-location'
 	// #endif
 	// #ifdef APP-HARMONY
-	import { hmVersion, composeWatermarkHm } from '../../uni_modules/wm-hm-compose'
+	import { hmVersion, composeWatermarkHm, hmDeleteFile } from '../../uni_modules/wm-hm-compose'
 	import { ComposeResult } from '../../uni_modules/wm-hm-compose'
 	import { HmCamera } from '../../uni_modules/wm-hm-camera'
 	// #endif
@@ -915,6 +915,9 @@
 		stopTiltWatch()
 		cancelCountdown()
 		if (focusFadeTimer >= 0) clearTimeout(focusFadeTimer)
+		// 离开页面即放弃这次拍摄：快照/中间图没有留存价值，留着就是几百 KB 到几 MB 的垃圾
+		dropTemp(photo.value)
+		dropTemp(rawPath.value)
 		// #ifdef APP-ANDROID
 		enableVolumeShutter(false, (_r) => {})
 		// #endif
@@ -1820,11 +1823,35 @@
 	}
 
 	function applyPhoto(path: string, w: number, h: number): void {
+		const prev = photo.value
 		photo.value = path
 		imgW.value = w
 		imgH.value = h
 		busy.value = false
+		// 上一张已被替换：手动旋转留下的中间图、重拍前的旧快照在这里回收
+		dropTemp(prev)
 		setTimeout(() => layoutShot(), 60)
+	}
+
+	/**
+	 * 删掉一张属于我们自己的临时图。
+	 *
+	 * 只认 wm_shot_ / wm_compose_ / hm_probe_ 前缀：系统相机、截图产出的路径不归我们管，
+	 * 误删会把界面刷白。仍被 photo/rawPath 引用的也不删——用户可能正停在成品页，
+	 * 或者靠 rawPath 反复旋转。
+	 */
+	function dropTemp(path: string): void {
+		if (path.length === 0) return
+		if (path === photo.value || path === rawPath.value) return
+		const slash = path.lastIndexOf('/')
+		const name = slash >= 0 ? path.substring(slash + 1) : path
+		if (!name.startsWith('wm_shot_') && !name.startsWith('wm_compose_') && !name.startsWith('hm_probe_')) return
+		// #ifdef APP-ANDROID
+		deleteFileQuiet(path)
+		// #endif
+		// #ifdef APP-HARMONY
+		hmDeleteFile(path)
+		// #endif
 	}
 
 	/** 手动纠正：每次顺时针再转 90°（rotate 是逆时针，所以角度加 270），始终从原始照片出发 */
@@ -1873,11 +1900,16 @@
 	}
 
 	function retake(): void {
+		const shot = photo.value
+		const raw = rawPath.value
 		photo.value = ''
 		rawPath.value = ''
 		rotateStep.value = 0
 		boxW.value = 0
 		boxH.value = 0
+		// 重拍即放弃这张：快照与它的旋转中间图都不再需要
+		dropTemp(shot)
+		dropTemp(raw)
 	}
 
 	/** 标准基座里没有自研 UTS 插件的原生实现，调用会静默无回调（同 getLocationOnce 的坑），按包名识别 */
@@ -2016,6 +2048,8 @@
 				uni.hideLoading()
 				saving.value = false
 				logI('SAVE', '已入相册')
+				// 入了相册就是成品的唯一归宿，中间图当场删掉，别等下次启动扫
+				dropTemp(path)
 				uni.showToast({ title: '已保存到相册', icon: 'success' })
 			},
 			fail: (e) => {
@@ -2036,6 +2070,8 @@
 			saving.value = false
 			if (r.ok) {
 				logI('SAVE', '已入相册: ' + displayName)
+				// 入了相册就是成品的唯一归宿，中间图当场删掉，别等下次启动扫
+				dropTemp(path)
 				uni.showToast({ title: '已保存到相册', icon: 'success' })
 			} else {
 				uni.showModal({ title: '保存失败', content: r.msg, showCancel: false })

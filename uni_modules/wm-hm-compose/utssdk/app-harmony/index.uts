@@ -76,17 +76,19 @@ export function hmOpenUrl(url: string): void {
 }
 
 /**
- * 清理应用缓存目录里的合成中间图。
- *
- * 返回删除的文件数。只清 .jpg（水印合成产物）与 .tmp，
- * 不碰其他文件——鸿蒙沙箱里还有运行日志等需要保留的东西。
+ * 缓存命中规则：合成中间图 wm_compose_*、临时文件 .tmp；
+ * withShots 额外纳入相机快照 wm_shot_*——只在启动清理时用。
+ * 设置页清理不能带快照，否则会把用户正在编辑的那张删掉，成品页立刻变空白。
  */
-/**
- * 缓存占用统计，返回 "字节数,文件数"。
- * 口径与 hmCleanCache 完全一致（只认 .jpg/.tmp），否则会出现
- * 「显示有 3MB 但清理后一个都没删」这种自相矛盾。
- */
-export function hmCacheStat(): string {
+function cacheMatch(name: string, withShots: boolean): boolean {
+	if (name.endsWith('.tmp')) return true
+	if (name.startsWith('wm_compose_')) return true
+	if (name.startsWith('hm_probe_')) return true
+	if (withShots && name.startsWith('wm_shot_')) return true
+	return false
+}
+
+function cacheSum(withShots: boolean, del: boolean): string {
 	let bytes = 0
 	let count = 0
 	try {
@@ -95,43 +97,67 @@ export function hmCacheStat(): string {
 		const names = fileIo.listFileSync(dir)
 		for (let i = 0; i < names.length; i++) {
 			const n = names[i]
-			if (n.endsWith('.jpg') || n.endsWith('.tmp')) {
-				try {
-					const st = fileIo.statSync(dir + '/' + n)
-					bytes += st.size
-					count++
-				} catch (e) {
-					// 单个读不到就跳过，不影响总数
-				}
+			if (!cacheMatch(n, withShots)) continue
+			try {
+				const st = fileIo.statSync(dir + '/' + n)
+				bytes += st.size
+				count++
+			} catch (e) {
+				// 单个读不到就跳过，不影响总数
 			}
-		}
-	} catch (e) {
-		console.log('[HMC] cacheStat exception: ' + e)
-	}
-	return bytes.toString() + ',' + count.toString()
-}
-
-export function hmCleanCache(): number {
-	let removed = 0
-	try {
-		const ctx = UTSHarmony.getUIAbilityContext()
-		const dir = ctx.cacheDir
-		const names = fileIo.listFileSync(dir)
-		for (let i = 0; i < names.length; i++) {
-			const n = names[i]
-			if (n.endsWith('.jpg') || n.endsWith('.tmp')) {
+			if (del) {
 				try {
 					fileIo.unlinkSync(dir + '/' + n)
-					removed++
 				} catch (e) {
 					// 单个删除失败不阻塞
 				}
 			}
 		}
 	} catch (e) {
-		console.log('[HMC] cleanCache exception: ' + e)
+		console.log('[HMC] cacheSum exception: ' + e)
 	}
-	return removed
+	return bytes.toString() + ',' + count.toString()
+}
+
+/**
+ * 缓存占用统计，返回 "字节数,文件数"。
+ * 口径与 hmCleanCache 完全一致，否则会出现
+ * 「显示有 3MB 但清理后一个都没删」这种自相矛盾。
+ */
+export function hmCacheStat(): string {
+	return cacheSum(false, false)
+}
+
+/** 设置页「清理缓存」：只清合成中间图与临时文件，保留正在编辑的快照 */
+export function hmCleanCache(): number {
+	const r = cacheSum(false, true).split(',')
+	if (r.length !== 2) return 0
+	const n = parseInt(r[1])
+	return isNaN(n) ? 0 : n
+}
+
+/**
+ * 启动清理：连上一会话遗留的快照一起清。
+ * 每次拍照都会在 cacheDir 留一张 wm_shot_*（单张 3-10MB），异常退出或
+ * 直接杀进程时页面来不及收尾，不扫就会一直堆着。
+ */
+export function hmStartupSweep(): number {
+	const r = cacheSum(true, true).split(',')
+	if (r.length !== 2) return 0
+	const n = parseInt(r[1])
+	return isNaN(n) ? 0 : n
+}
+
+/** 删单个文件（入相册成功后立刻删合成中间图，不等下次启动） */
+export function hmDeleteFile(path: string): boolean {
+	if (path.length === 0) return false
+	try {
+		fileIo.unlinkSync(path)
+		return true
+	} catch (e) {
+		console.log('[HMC] delete fail: ' + path + ' ' + e)
+		return false
+	}
 }
 
 /** CSS line-height 1.2 的字框高度，与 Android boxH 同源 */
