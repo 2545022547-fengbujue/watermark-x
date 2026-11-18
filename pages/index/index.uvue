@@ -853,8 +853,8 @@
 		setPreviewRotation(deg, (_r) => {})
 		// #endif
 		// #ifdef APP-HARMONY
-		// 鸿蒙这边角度只影响拍照时的 EXIF 方向（预览画面由 XComponent 自己铺满）
-		if (hmCam != null) hmCam.setDeviceDegree(deg)
+		// 鸿蒙这边同步做两件事：预览画面在原生层转、surface 矩形按新方向重算
+		if (hmCam != null) hmCam.setPreviewRotationDeg(deg)
 		// #endif
 	})
 
@@ -1016,6 +1016,16 @@
 				const info = rect as NodeInfo
 				stageW.value = info.width
 				stageH.value = info.height
+				// #ifdef APP-HARMONY
+				// 取景区尺寸变了（横竖握、面板收展），surface 矩形要跟着重算，
+				// 否则预览按旧比例铺，画面会被裁错位置
+				if (hmCam != null) {
+					const b = camBox.value
+					if (b.length >= 2 && b[0] > 0 && b[1] > 0) {
+						hmCam.setViewSize(b[0], b[1])
+					}
+				}
+				// #endif
 			})
 			.exec()
 	}
@@ -1110,14 +1120,19 @@
 		}
 		hmCamReady = false
 		hmCam = new HmCamera(el)
-		// 取景框尺寸决定挑哪一档预览比例；测量还没跑完时传 0，插件会退回默认档
-		const b = camBox.value
-		if (b.length >= 2 && b[0] > 0 && b[1] > 0) {
-			hmCam.setViewSize(b[0], b[1])
-		}
-		hmCam.setDeviceDegree(uiRotate.value)
+		// 取景框尺寸决定挑哪一档预览比例、surface 怎么放大裁剪。
+		// 尺寸由 measureStage 量出来，native-view 的 init 常常比它早，所以延后一点再开，
+		// 免得到手是 0 只能用默认档。
+		setTimeout(() => {
+			if (hmCam == null) return
+			const b = camBox.value
+			if (b.length >= 2 && b[0] > 0 && b[1] > 0) {
+				hmCam.setViewSize(b[0], b[1])
+			}
+			hmCam.setPreviewRotationDeg(uiRotate.value)
+			hmCam.open()
+		}, 120)
 		if (flashMode.value !== 'auto') hmCam.setFlash(flashMode.value)
-		hmCam.open()
 		// 3 秒后复查：surface 迟迟不就绪、或设备无可用摄像头时，会话停在 idle。
 		// 这时退回系统相机并说明原因——比留一个黑取景框强。
 		setTimeout(() => {

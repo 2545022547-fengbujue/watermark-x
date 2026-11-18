@@ -29,7 +29,7 @@ import { image } from '@kit.ImageKit'
 import { fileIo } from '@kit.CoreFileKit'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { abilityAccessCtrl, Permissions } from '@kit.AbilityKit'
-import { buildCameraView } from './builder.ets'
+import { buildCameraView, applySurfaceRect, lockSurfaceRotation } from './builder.ets'
 import { HmCamOptions } from './builder.ets'
 
 export class HmCamera {
@@ -52,6 +52,8 @@ export class HmCamera {
 	/** 取景框宽高（像素），用来挑比例最接近的预览档，避免画面被拉伸 */
 	private viewW: number = 0
 	private viewH: number = 0
+	/** 当前用的预览档，横竖握切换时要按它重算 surface 矩形 */
+	private curProfile: camera.Profile | null = null
 
 	constructor(element: UniNativeViewElement) {
 		this.$element = element
@@ -187,6 +189,18 @@ export class HmCamera {
 			}
 			const previewOutput = mgr.createPreviewOutput(previewProfile, surfaceId)
 
+			// 把 surface 的显示矩形按 profile 比例铺满取景框（cover）。
+			// 不做这一步时，surface 恒等于 XComponent 尺寸，画面按取景框比例硬拉伸——
+			// 长屏手机上 16:9 的预览会被纵向拉长，人脸明显变型。
+			// 官方手段是 setXComponentSurfaceRect：放大到覆盖，多余部分居中偏移，
+			// 由父容器的 overflow:hidden 裁掉。
+			try {
+				lockSurfaceRotation(this.controller)
+			} catch (e) {
+				console.log('[HMCAM] lockSurfaceRotation fail: ' + e)
+			}
+			this.applySurfaceRect(previewProfile)
+
 			let photoOutput: camera.PhotoOutput | null = null
 			if (cap.photoProfiles.length > 0) {
 				let best = cap.photoProfiles[0]
@@ -197,6 +211,17 @@ export class HmCamera {
 					}
 				}
 				photoOutput = mgr.createPhotoOutput(best)
+				// 前置出的图默认是反的（跟镜子一样），启用镜像让它跟预览一致。
+				// 部分设备不支持，用 isMirrorSupported 先问一句，别硬开。
+				if (this.facing === 'front') {
+					try {
+						if (photoOutput.isMirrorSupported()) {
+							photoOutput.enableMirror(true)
+						}
+					} catch (e) {
+						console.log('[HMCAM] enableMirror fail: ' + e)
+					}
+				}
 			}
 
 			const session = mgr.createCaptureSession()
@@ -213,10 +238,20 @@ export class HmCamera {
 			// 这一步不能省：部分设备不显式设置时 PhotoSession 一直停在未合焦状态，
 			// 预览看着还行，成片整体发虚（鸿蒙水印相机实战里记的同一条坑）。
 			try {
-				session.setFocusMode(camera.FocusMode.FOCUS_MODE_CONTINUOUS_AUTO)
+				// 能力查询放在设置之前：不是所有设备的会话都支持连续自动对焦，
+				// 直接设在不支持的设备上会抛错（官方 FAQ「拍照后照片模糊」给的写法）
+				const afOk = session.isFocusModeSupported(camera.FocusMode.FOCUS_MODE_CONTINUOUS_AUTO)
+				if (afOk) {
+					session.setFocusMode(camera.FocusMode.FOCUS_MODE_CONTINUOUS_AUTO)
+				} else {
+					session.setFocusMode(camera.FocusMode.FOCUS_MODE_AUTO)
+				}
 				const center: camera.Point = { x: 0.5, y: 0.5 }
 				session.setFocusPoint(center)
-				session.setExposureMode(camera.ExposureMode.EXPOSURE_MODE_CONTINUOUS_AUTO)
+				const aeOk = session.isExposureModeSupported(camera.ExposureMode.EXPOSURE_MODE_CONTINUOUS_AUTO)
+				if (aeOk) {
+					session.setExposureMode(camera.ExposureMode.EXPOSURE_MODE_CONTINUOUS_AUTO)
+				}
 			} catch (e) {
 				console.log('[HMCAM] 对焦/曝光设置失败（不致命）: ' + e)
 			}
@@ -225,6 +260,7 @@ export class HmCamera {
 			this.previewOutput = previewOutput
 			this.photoOutput = photoOutput
 			this.session = session
+			this.curProfile = previewProfile
 
 			// 把页面侧已经设过的参数补上（先设值后 open 的情况）
 			if (this.zoom > 1) {
@@ -252,6 +288,56 @@ export class HmCamera {
 		const longSide = Math.max(p.size.width, p.size.height)
 		const shortSide = Math.min(p.size.width, p.size.height)
 		return Math.abs(longSide / shortSide - targetRatio)
+	}
+
+	/**
+	 * 按 profile 比例把 surface 放大到覆盖取景框并居中（cover）。
+	 *
+	 * 关键点：sensor 输出是横向的，竖持时预览会被系统旋转 90° 显示，
+	 * 所以竖持要按「短边/长边」算比例，横持才按「长边/短边」。
+	 * 算错这一处，画面方向就是对的、比例却是错的。
+	 */
+	private applySurfaceRect(profile: camera.Profile): void {
+		const boxW = this.viewW
+		const boxH = this.viewH
+		if (boxW <= 0 || boxH <= 0) {
+			return
+		}
+		const pw = profile.size.width
+		const ph = profile.size.height
+		// 竖持（deviceDegree 接近 0）时预览是旋转后的竖画面。
+		// 官方预览文档：直板机后置镜头安装角 90°，自然方向下 profile 的宽高
+		// 与显示区域宽高是倒置的 —— 显示区 1080x1920 对应 profile 1920x1080。
+		const upright = this.deviceDegree > 45 && this.deviceDegree < 315 ? false : true
+		const targetRatio = upright ? ph / pw : pw / ph
+		const boxRatio = boxW / boxH
+
+		let sw = boxW
+		let sh = boxH
+		if (targetRatio < boxRatio) {
+			// 目标比取景框更瘦：按宽度铺满，高度溢出上下裁
+			sh = Math.round(boxW / targetRatio)
+		} else {
+			// 目标比取景框更宽：按高度铺满，宽度溢出左右裁
+			sw = Math.round(boxH * targetRatio)
+		}
+		// surface 边长上限 8192，超了渲染会出问题（官方约束）
+		if (sw > 8192) sw = 8192
+		if (sh > 8192) sh = 8192
+
+		try {
+			// SurfaceRect 是 ArkUI 全局类型，UTS 里写对象字面量会被编成 UTSJSONObject
+			// 而 ArkTS 只认结构化类型，所以对象构造放到 builder.ets 里做
+			applySurfaceRect(this.controller,
+				Math.round((boxW - sw) / 2),
+				Math.round((boxH - sh) / 2),
+				sw, sh)
+			console.log('[HMCAM] surfaceRect ' + sw.toString() + 'x' + sh.toString() +
+				' in box ' + boxW.toString() + 'x' + boxH.toString() +
+				' upright=' + (upright ? '1' : '0'))
+		} catch (e) {
+			console.log('[HMCAM] setXComponentSurfaceRect fail: ' + e)
+		}
 	}
 
 	/**
@@ -427,12 +513,54 @@ export class HmCamera {
 	}
 
 	/**
+	 * 横竖握切换：让预览画面在原生层转向，再把 surface 矩形按新方向重算。
+	 *
+	 * 对应 Android 侧的 setPreviewRotation（CameraX Preview.setTargetRotation）。
+	 * 页面本身不跟着系统旋转（横握时界面是自己在 uvue 层处理叠加，见 overlayStyle），
+	 * 所以这里必须走 setPreviewRotation，而不是依赖 displayRotation。
+	 * deg 允许传负数（-90 表示顶朝右），内部归一化到 0/90/180/270。
+	 */
+	setPreviewRotationDeg(deg: number): void {
+		let d = deg % 360
+		if (d < 0) d = d + 360
+		this.deviceDegree = d
+		const out = this.previewOutput
+		if (out != null) {
+			try {
+				let rot = camera.ImageRotation.ROTATION_0
+				if (d == 90) {
+					rot = camera.ImageRotation.ROTATION_90
+				} else if (d == 180) {
+					rot = camera.ImageRotation.ROTATION_180
+				} else if (d == 270) {
+					rot = camera.ImageRotation.ROTATION_270
+				}
+				out.setPreviewRotation(rot, true)
+				console.log('[HMCAM] setPreviewRotation ' + d.toString())
+			} catch (e) {
+				console.log('[HMCAM] setPreviewRotation fail: ' + e)
+			}
+		}
+		// 方向变了，surface 的宽高比和偏移必须跟着重算，否则画面被挤在一边
+		const p = this.curProfile
+		if (p != null) {
+			this.applySurfaceRect(p)
+		}
+	}
+
+	/**
 	 * 取景框尺寸（像素）。用于挑选比例最接近的预览档，避免画面被拉伸。
 	 * 页面在首次测量到取景框后调用；会话已建立时不再切换（切档要重建会话）。
 	 */
 	setViewSize(w: number, h: number): void {
 		this.viewW = w
 		this.viewH = h
+		// 会话已经在跑而尺寸才量出来：按新尺寸重算一次 surface 矩形，
+		// 否则会一直用 open 时的 0 尺寸（等同没设，画面按 XComponent 硬拉伸）
+		const p = this.curProfile
+		if (p != null) {
+			this.applySurfaceRect(p)
+		}
 	}
 
 	/** 切换前后摄：需要重建会话，先关再开 */
