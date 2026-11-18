@@ -190,6 +190,12 @@ async function doCompose(srcPath: string, specJson: string): Promise<ComposeResu
 		if (pm == null) {
 			return { ok: false, msg: '照片解码返回空', path: '' } as ComposeResult
 		}
+		// 解码器用完就放：它持有的是整张图的解码上下文，不释放会跟 PixelMap 一起占双份
+		try {
+			await source.release()
+		} catch (e) {
+			console.log('[HMC] source.release fail: ' + e)
+		}
 		const info0 = pm.getImageInfoSync()
 		const w0 = info0.size.width
 		const h0 = info0.size.height
@@ -261,6 +267,21 @@ async function doCompose(srcPath: string, specJson: string): Promise<ComposeResu
 		const packer = image.createImagePacker()
 		const opts: image.PackingOption = { format: 'image/jpeg', quality: 95 }
 		const buf = await packer.packing(pm, opts)
+
+		// 编码结束就把像素缓冲和解码器都放掉。ArkTS 是引用计数 + GC，
+		// 但 PixelMap 占的是原生内存，GC 时机不确定：连拍几张不释放会叠起来，
+		// 12MP 一张约 48MB，三张就够把低端机压垮。
+		try {
+			await pm.release()
+		} catch (e) {
+			console.log('[HMC] pm.release fail: ' + e)
+		}
+		try {
+			await packer.release()
+		} catch (e) {
+			console.log('[HMC] packer.release fail: ' + e)
+		}
+
 		const ctx = UTSHarmony.getUIAbilityContext()
 		const outPath = ctx.cacheDir + '/wm_compose_' + Date.now().toString() + '.jpg'
 		const file = fileIo.openSync(outPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC)
@@ -291,6 +312,13 @@ async function probe(srcPath: string): Promise<string> {
 		const packer = image.createImagePacker()
 		const opts: image.PackingOption = { format: 'image/jpeg', quality: 90 }
 		const buf = await packer.packing(pm, opts)
+		try {
+			await pm.release()
+			await packer.release()
+			await source.release()
+		} catch (e) {
+			console.log('[HMC] probe release fail: ' + e)
+		}
 		const ctx = UTSHarmony.getUIAbilityContext()
 		const outPath = ctx.cacheDir + '/hm_probe_' + Date.now().toString() + '.jpg'
 		const file = fileIo.openSync(outPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC)
