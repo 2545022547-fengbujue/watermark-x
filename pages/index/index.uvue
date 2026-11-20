@@ -144,7 +144,7 @@
 
 				<view class="row">
 					<text class="k">地点</text>
-					<text class="v loc" :lines="1" @click="pickLocation">{{ locText }}</text>
+					<text class="v loc" :max-lines="1" @click="pickLocation">{{ locText }}</text>
 					<text class="act" @click="pickLocation">{{ locating ? '定位中' : '定位' }}</text>
 				</view>
 
@@ -1115,6 +1115,12 @@
 	/** 会话是否真的在跑。没跑起来时快门退回系统相机，不让用户对着黑框按快门 */
 	let hmCamReady = false
 
+	/** 降级到系统相机模式：清掉取景框，写回持久化开关 */
+	function fallbackToSystemCam(): void {
+		camMode.value = 'system'
+		uni.setStorageSync('camModeInapp', '0')
+	}
+
 	function onHmCamInit(e: any): void {
 		const el = e.detail.element as UniNativeViewElement
 		logI('HMCAM', 'native-view init')
@@ -1145,16 +1151,57 @@
 			const st = hmCam.status()
 			logI('HMCAM', 'status=' + st)
 			hmCamReady = st.indexOf('/running/') >= 0
+			// 变焦上限从硬件范围查（对应 Android 侧 initdone 的 maxZoom）。
+			// 会话还没起来时是 0，再等一轮；上限没到手前 pinch 用页面兜底的 5x，
+			// 插件内部还有一层夹逼，超范围也抛不了错。
+			const zmax = hmCam.zoomMax()
+			if (zmax > 1) {
+				maxZoom.value = zmax
+				logI('HMCAM', 'zoomRange max=' + zmax.toFixed(2))
+			} else {
+				setTimeout(() => {
+					if (hmCam == null) return
+					const z2 = hmCam.zoomMax()
+					if (z2 > 1) {
+						maxZoom.value = z2
+						logI('HMCAM', 'zoomRange max(2nd)=' + z2.toFixed(2))
+					}
+				}, 3000)
+			}
 			if (!hmCamReady && camMode.value === 'inapp') {
 				// 区分「没给权限」和「设备/能力问题」，提示才有指导意义
 				const isPerm = st.indexOf('PERM:') >= 0
-				logW('HMCAM', '原生相机未启动，退回系统相机' + (isPerm ? '（权限被拒）' : ''))
-				camMode.value = 'system'
-				uni.setStorageSync('camModeInapp', '0')
-				uni.showToast({
-					title: isPerm ? '未授予相机权限，已切换系统相机' : '实时取景不可用，已切换系统相机',
-					icon: 'none',
-					duration: 2500
+				logW('HMCAM', '原生相机未启动' + (isPerm ? '（权限被拒）' : ''))
+				if (!isPerm) {
+					fallbackToSystemCam()
+					uni.showToast({
+						title: '实时取景不可用，已切换系统相机',
+						icon: 'none',
+						duration: 2500
+					})
+					return
+				}
+				// 点过一次「不允许」后系统授权框不再弹出（官方规则），
+				// 给个面板入口让用户手动开，开完自动恢复取景；取消则降级系统相机
+				uni.showModal({
+					title: '相机权限被拒绝',
+					content: '去设置中开启相机权限',
+					confirmText: '去设置',
+					cancelText: '取消',
+					success: (r) => {
+						const cam = hmCam
+						if (!r.confirm || cam == null) {
+							fallbackToSystemCam()
+							return
+						}
+						cam.openPermissionSetting().then((ok: boolean) => {
+							if (ok) {
+								cam.open()
+							} else {
+								fallbackToSystemCam()
+							}
+						})
+					}
 				})
 			}
 		}, 3000)

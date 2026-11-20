@@ -54,6 +54,17 @@ export class HmCamera {
 	private viewH: number = 0
 	/** 当前用的预览档，横竖握切换时要按它重算 surface 矩形 */
 	private curProfile: camera.Profile | null = null
+	/** 硬件变焦范围（getZoomRatioRange）。超范围 setZoomRatio 会抛错，必须夹逼 */
+	private zoomMinV: number = 1
+	private zoomMaxV: number = 0
+	/** 曝光补偿范围（getExposureBiasRange，EV 档位）与当前值 */
+	private evMinV: number = 0
+	private evMaxV: number = 0
+	private ev: number = 0
+	/** 点击对焦的兜底重置定时器（对应 CameraView 的 autoFocusResetDelay） */
+	private focusTimer: number = -1
+	/** focusStateChange 监听已挂标记（每个会话挂一次，close 时摘掉） */
+	private focusBound: boolean = false
 
 	constructor(element: UniNativeViewElement) {
 		this.$element = element
@@ -98,10 +109,36 @@ export class HmCamera {
 			if (codes.length > 0 && codes[0] === 0) {
 				return true
 			}
-			console.log('[HMCAM] 相机权限未授予, authResults=' + JSON.stringify(codes))
+			// dialogShown 区分「弹了窗被拒」和「根本没弹」（后者常见于模拟器的授权环境缺陷）
+			const shown = res.dialogShownResults != null ? JSON.stringify(res.dialogShownResults) : 'n/a'
+			console.log('[HMCAM] 相机权限未授予, authResults=' + JSON.stringify(codes) + ' dialogShown=' + shown)
 			return false
 		} catch (e) {
 			console.log('[HMCAM] 权限申请异常: ' + e)
+			return false
+		}
+	}
+
+	/**
+	 * 拉起本应用的权限设置面板（半屏系统面板，无需跳走）。
+	 * 用户在授权弹窗点过「不允许」后，requestPermissionsFromUser 不再弹框（官方规则），
+	 * 补救路径是 requestPermissionOnSetting：让用户在面板里手动打开开关。
+	 * 返回 true 表示权限已授予（面板里开了开关或本来就已授权）。
+	 */
+	async openPermissionSetting(): Promise<boolean> {
+		try {
+			// 文档要求：调 OnSetting 前先走一次 requestPermissionsFromUser
+			const ok = await this.ensureCameraPermission()
+			if (ok) {
+				return true
+			}
+			const ctx = UTSHarmony.getUIAbilityContext()
+			const at = abilityAccessCtrl.createAtManager()
+			const perms: Permissions[] = ['ohos.permission.CAMERA']
+			const res = await at.requestPermissionOnSetting(ctx, perms)
+			return res.length > 0 && res[0] === 0
+		} catch (e) {
+			console.log('[HMCAM] 权限面板异常: ' + e)
 			return false
 		}
 	}
@@ -266,9 +303,36 @@ export class HmCamera {
 			if (this.zoom > 1) {
 				this.applyZoom(this.zoom)
 			}
+			if (this.ev != 0) {
+				this.applyEv(this.ev)
+			}
 			if (this.flash !== 'off') {
 				this.applyFlash(this.flash)
 			}
+
+			// 变焦与 EV 的硬件范围：页面据此显示上限，setZoom/setEv 走夹逼。
+			// 官方对 setZoomRatio/setExposureBias 的要求都是「先查范围，超范围传参会抛错」。
+			try {
+				const zr = session.getZoomRatioRange()
+				if (zr.length >= 2) {
+					this.zoomMinV = zr[0]
+					this.zoomMaxV = zr[1]
+					console.log('[HMCAM] zoomRange ' + zr[0].toString() + '-' + zr[1].toString())
+				}
+			} catch (e) {
+				console.log('[HMCAM] getZoomRatioRange fail: ' + e)
+			}
+			try {
+				const er = session.getExposureBiasRange()
+				if (er.length >= 2) {
+					this.evMinV = er[0]
+					this.evMaxV = er[1]
+					console.log('[HMCAM] evRange ' + er[0].toString() + '-' + er[1].toString())
+				}
+			} catch (e) {
+				console.log('[HMCAM] getExposureBiasRange fail: ' + e)
+			}
+			this.bindFocusWatch(session)
 
 			let photoSize = 'none'
 			if (photoOutput != null && cap.photoProfiles.length > 0) {
@@ -447,6 +511,19 @@ export class HmCamera {
 
 	private async closeInner(): Promise<string> {
 		try {
+			// 摘对焦监听、清兜底定时器：监听挂在 session 上，release 后回调对象悬空
+			if (this.focusTimer >= 0) {
+				clearTimeout(this.focusTimer)
+				this.focusTimer = -1
+			}
+			if (this.session != null && this.focusBound) {
+				try {
+					this.session.off('focusStateChange')
+				} catch (x) {
+					// 摘除失败不影响释放
+				}
+				this.focusBound = false
+			}
 			if (this.session != null) {
 				await this.session.stop()
 				await this.session.release()
@@ -490,10 +567,71 @@ export class HmCamera {
 			return
 		}
 		try {
-			s.setZoomRatio(ratio)
+			let v = ratio
+			// 硬件范围夹逼：超范围 setZoomRatio 抛错被吞掉就是「变焦突然失灵」，
+			// 支持更大倍数的机器则被白白压住。存夹逼后的值，重连时补设才一致。
+			if (this.zoomMaxV > 0 && v > this.zoomMaxV) {
+				v = this.zoomMaxV
+			}
+			if (this.zoomMinV > 1 && v < this.zoomMinV) {
+				v = this.zoomMinV
+			}
+			this.zoom = v
+			s.setZoomRatio(v)
 		} catch (e) {
 			console.log('[HMCAM] setZoomRatio fail: ' + e)
 		}
+	}
+
+	/** 硬件变焦上限（倍数）。0 = 会话未启动或查询失败，页面保持自己的兜底值 */
+	zoomMax(): number {
+		return this.zoomMaxV
+	}
+
+	/** 硬件变焦下限 */
+	zoomMin(): number {
+		return this.zoomMinV
+	}
+
+	/**
+	 * 曝光补偿（EV 档位，正值更亮）。
+	 * 范围由 open 时查询的 getExposureBiasRange 决定，超范围夹逼。
+	 */
+	setEv(ev: number): void {
+		this.ev = ev
+		this.applyEv(ev)
+	}
+
+	private applyEv(ev: number): void {
+		const s = this.session
+		if (s == null) {
+			return
+		}
+		try {
+			let v = ev
+			if (this.evMaxV > this.evMinV) {
+				if (v > this.evMaxV) {
+					v = this.evMaxV
+				}
+				if (v < this.evMinV) {
+					v = this.evMinV
+				}
+			}
+			this.ev = v
+			s.setExposureBias(v)
+		} catch (e) {
+			console.log('[HMCAM] setExposureBias fail: ' + e)
+		}
+	}
+
+	/** EV 补偿上限（EV 档位）。0 = 未知 */
+	evMax(): number {
+		return this.evMaxV
+	}
+
+	/** EV 补偿下限 */
+	evMin(): number {
+		return this.evMinV
 	}
 
 	/** 闪光灯：off / on / auto / torch，与页面 flashMode 取值一致 */
@@ -583,6 +721,14 @@ export class HmCamera {
 	 *
 	 * 页面给的坐标属于取景框，而预览画面是按 cover 放大后居中裁在取景框里的，
 	 * 所以要先把坐标换算到 surface 坐标系再归一化，否则点左上角会对到画面偏右的位置。
+	 *
+	 * 对焦流程按官方 camera-focus.md 的三步走：
+	 *   setFocusMode(FOCUS_MODE_AUTO) -> setFocusPoint -> 对焦完成后切回 CONTINUOUS_AUTO。
+	 * 关键事实：setFocusPoint「根据对焦点执行一次自动对焦」只在单次自动对焦模式下生效，
+	 * 在 CONTINUOUS_AUTO 下调用不触发对焦流程——此前直接调是无效的。
+	 * 切回连续的时机：focusStateChange 回调报 FOCUSED（官方示例写法），
+	 * 兜底 3 秒定时器（CameraView 默认 autoFocusResetDelay=3000），
+	 * 两边都做是因为低端机可能一直不回调，不能停在单次模式。
 	 */
 	setFocusPointAt(nx: number, ny: number): void {
 		const s = this.session
@@ -610,11 +756,70 @@ export class HmCamera {
 		if (sy < 0) sy = 0
 		if (sy > 1) sy = 1
 		try {
+			let autoSupported = false
+			try {
+				autoSupported = s.isFocusModeSupported(camera.FocusMode.FOCUS_MODE_AUTO)
+				if (autoSupported) {
+					s.setFocusMode(camera.FocusMode.FOCUS_MODE_AUTO)
+				}
+			} catch (e) {
+				console.log('[HMCAM] switch to AF_AUTO fail: ' + e)
+			}
 			const pt: camera.Point = { x: sx, y: sy }
 			s.setFocusPoint(pt)
-			console.log('[HMCAM] focus at ' + sx.toFixed(2) + ',' + sy.toFixed(2))
+			console.log('[HMCAM] focus at ' + sx.toFixed(2) + ',' + sy.toFixed(2) +
+				' auto=' + (autoSupported ? '1' : '0'))
+			// FOCUSED 回调负责立刻切回连续；这里兜底 3 秒
+			if (this.focusTimer >= 0) {
+				clearTimeout(this.focusTimer)
+			}
+			this.focusTimer = setTimeout(() => {
+				this.focusTimer = -1
+				this.resetFocusToContinuous()
+			}, 3000)
 		} catch (e) {
 			console.log('[HMCAM] setFocusPoint fail: ' + e)
+		}
+	}
+
+	/** 单次对焦结束后切回连续自动对焦（官方「保证对焦体验」的推荐做法） */
+	private resetFocusToContinuous(): void {
+		if (this.focusTimer >= 0) {
+			clearTimeout(this.focusTimer)
+			this.focusTimer = -1
+		}
+		const s = this.session
+		if (s == null) {
+			return
+		}
+		try {
+			if (s.isFocusModeSupported(camera.FocusMode.FOCUS_MODE_CONTINUOUS_AUTO)) {
+				s.setFocusMode(camera.FocusMode.FOCUS_MODE_CONTINUOUS_AUTO)
+				console.log('[HMCAM] focus reset -> CONTINUOUS_AUTO')
+			}
+		} catch (e) {
+			console.log('[HMCAM] reset focus fail: ' + e)
+		}
+	}
+
+	/** 挂对焦状态监听（每个会话一次，close 时摘掉） */
+	private bindFocusWatch(s: camera.CaptureSession): void {
+		if (this.focusBound) {
+			return
+		}
+		try {
+			s.on('focusStateChange', (err: BusinessError, state: camera.FocusState) => {
+				if (err != null) {
+					return
+				}
+				// 官方示例：自动对焦成功后马上切回连续自动对焦
+				if (state === camera.FocusState.FOCUS_STATE_FOCUSED) {
+					this.resetFocusToContinuous()
+				}
+			})
+			this.focusBound = true
+		} catch (e) {
+			console.log('[HMCAM] bind focusStateChange fail: ' + e)
 		}
 	}
 
