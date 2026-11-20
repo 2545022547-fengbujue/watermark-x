@@ -7,3 +7,10 @@ unpackage/
 # 系统文件
 Thumbs.db
 Desktop.ini
+
+# 鸿蒙签名材料：p12 私钥 + 发行 Profile + DevEco 密文材料。
+# material/* 与 build-profile.json5 里的密文组合可反推出 storePassword，
+# 等于公开签名私钥。文件保留在本机（构建要用），只不进版本库。
+# AGC 等云端凭据在 D:\apkbuild\harmony-agc\（仓库外）。
+harmony-configs/sign/
+harmony-configs/build-profile.json5
