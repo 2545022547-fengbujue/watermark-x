@@ -136,9 +136,7 @@
 					<picker mode="date" :value="dateValue" @change="onDateChange">
 						<text class="v">{{ dateText }}</text>
 					</picker>
-					<picker mode="time" :value="timeText" @change="onTimeChange">
-						<text class="v">{{ timeText }}</text>
-					</picker>
+					<text class="v" @click="openTimePick">{{ timeText }}</text>
 					<text class="act" @click="resetNow">此刻</text>
 				</view>
 
@@ -201,6 +199,37 @@
 		<view v-if="countdown > 0" class="cd-mask" @click="cancelCountdown">
 			<text class="cd-num">{{ countdown }}</text>
 			<text class="cd-hint">点击任意处取消</text>
+		</view>
+		<!-- 时间选择：自绘滚轮。原生 picker 的回弹未停就确定会写入中间值（官方已知问题），
+			 这里行高加大到 56px 减少过冲，且只在滚轮停稳后才允许确定。 -->
+		<view v-if="timePickVisible" class="tp-mask" @click="closeTimePick">
+			<view class="tp-card" @click.stop>
+				<text class="tp-title">选择时间</text>
+				<picker-view
+					class="tp-view"
+					:value="timePickVal"
+					indicator-style="height:56px;"
+					@change="onTimePickChange"
+					@pickstart="onTimePickStart"
+					@pickend="onTimePickEnd">
+					<picker-view-column class="tp-col">
+						<view v-for="(h, hi) in hourList" :key="hi" class="tp-item"><text class="tp-item-t">{{ h }}</text></view>
+					</picker-view-column>
+					<picker-view-column class="tp-col">
+						<view v-for="(m, mi) in minuteList" :key="mi" class="tp-item"><text class="tp-item-t">{{ m }}</text></view>
+					</picker-view-column>
+				</picker-view>
+				<text v-if="timePickScrolling" class="tp-hint">停稳后再确定</text>
+				<text v-else class="tp-hint tp-hint-ok">滑动选择，停稳后点确定</text>
+				<view class="tp-btns">
+					<view class="tp-btn" hover-class="tp-btn-hover" @click="closeTimePick">
+						<text class="tp-btn-t">取消</text>
+					</view>
+					<view class="tp-btn" :class="timePickScrolling ? 'tp-btn-off' : 'tp-btn-ok'" hover-class="tp-btn-hover" @click="confirmTimePick">
+						<text class="tp-btn-t" :style="timePickScrolling ? 'color:#e6e6ea' : 'color:#08080a'">{{ timePickScrolling ? '停稳后确定' : '确定' }}</text>
+					</view>
+				</view>
+			</view>
 		</view>
 		<!-- 系统相机提示 -->
 		<view v-if="showCamTip" class="mask">
@@ -416,6 +445,21 @@
 	}
 
 	/**
+	 * 切点后面 0~2 字内是否出现机构后缀词。
+	 * 「福州市|中医院」这种：切点在行政区后缀字后、机构名主体前，
+	 * 机构词本身（医院）不在切点上，insideMark 拦不到，靠这里拦。
+	 */
+	function orgStartsAfter(s: string, c: number): boolean {
+		for (let k = 0; k < IN_MARKS.length; k++) {
+			const mk = IN_MARKS[k]
+			for (let off = 0; off <= 2; off++) {
+				if (s.substring(c + off, c + off + mk.length) === mk) return true
+			}
+		}
+		return false
+	}
+
+	/**
 	 * 切点合法性（硬规则，全部通过才算合法断点）。
 	 *
 	 * 核心约束来自用户对 45 条标红地址的批注：
@@ -428,6 +472,14 @@
 		const next = s.charAt(c)
 		if (insideParen(s, c)) return false
 		if (insideMark(s, c)) return false
+		// 切点后是行政区后缀字、前两字不含后缀 = 行政区名被切断（「鼓楼|区」「上街|镇」）
+		if ('区县市镇乡村'.indexOf(next) >= 0 && c >= 2) {
+			const p2 = s.substring(c - 2, c)
+			if (ADMIN1.indexOf(p2.charAt(0)) < 0 && ADMIN1.indexOf(p2.charAt(1)) < 0) return false
+		}
+		// 行政区后缀字后紧跟机构名 = 机构被切成「福州市|中医院」，禁止；
+		// 让断点退到行政区结束处（「…新店镇|福州市中医院…」），机构名整体留下。
+		if (ADMIN1.indexOf(prev) >= 0 && orgStartsAfter(s, c)) return false
 		// 行首不能是连词或左括号；行尾不能停在连词后面
 		if (next === '与' || next === '及' || next === '和') return false
 		if (noParenStart && (next === '(' || next === '（')) return false
@@ -1586,6 +1638,56 @@
 		now.value = d
 	}
 
+	// ===== 自绘时间选择弹层 =====
+	// 原生 picker 的问题：滚动/回弹未停时点确定，写入的是中间值（官方所有平台均如此）。
+	// 分钟列 60 项比小时列 24 项密，同样手势跨格更多，所以「16」总被滑到 15/17。
+	// 对策：行高 56px 减少跨格 + change 只记草稿 + pickstart/pickend 判定停稳才允许确定。
+	const hourList: string[] = []
+	const minuteList: string[] = []
+	for (let h = 0; h < 24; h++) hourList.push(h < 10 ? '0' + h.toString() : h.toString())
+	for (let m = 0; m < 60; m++) minuteList.push(m < 10 ? '0' + m.toString() : m.toString())
+
+	const timePickVisible = ref(false)
+	const timePickVal = ref<number[]>([0, 0])
+	/** 滚轮停稳前的草稿值：change 只更这里，绝不碰 now */
+	const timeDraft = ref<number[]>([0, 0])
+	const timePickScrolling = ref(false)
+
+	function openTimePick(): void {
+		const d = new Date(now.value)
+		timePickVal.value = [d.getHours(), d.getMinutes()]
+		timeDraft.value = [d.getHours(), d.getMinutes()]
+		timePickScrolling.value = false
+		timePickVisible.value = true
+	}
+
+	function closeTimePick(): void {
+		timePickVisible.value = false
+	}
+
+	function onTimePickChange(e: any): void {
+		const v = e.detail.value as number[]
+		if (v == null || v.length < 2) return
+		timeDraft.value = [v[0], v[1]]
+	}
+
+	function onTimePickStart(): void {
+		timePickScrolling.value = true
+	}
+
+	function onTimePickEnd(): void {
+		timePickScrolling.value = false
+	}
+
+	function confirmTimePick(): void {
+		// 还在滚或回弹未结束：不提交。官方已知问题，此时 detail 是中间值
+		if (timePickScrolling.value) return
+		const d = new Date(now.value)
+		d.setHours(timeDraft.value[0], timeDraft.value[1], 0, 0)
+		now.value = d
+		timePickVisible.value = false
+	}
+
 	function resetNow(): void {
 		now.value = new Date()
 	}
@@ -2473,6 +2575,97 @@
 		font-size: 12px;
 		color: #00d4ff;
 		margin-left: auto;
+	}
+
+	/* ===== 时间选择弹层：行高 56px，停稳才确定 ===== */
+	.tp-mask {
+		position: fixed;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: rgba(0, 0, 0, 0.75);
+		align-items: center;
+		justify-content: center;
+	}
+
+	.tp-card {
+		width: 280px;
+		background-color: #17171c;
+		border-radius: 16px;
+		padding: 18px;
+	}
+
+	.tp-title {
+		font-size: 15px;
+		color: #e6e6ea;
+		text-align: center;
+	}
+
+	.tp-view {
+		width: 100%;
+		height: 280px;
+		margin-top: 12px;
+	}
+
+	.tp-col {
+		height: 280px;
+	}
+
+	.tp-item {
+		height: 56px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.tp-item-t {
+		font-size: 22px;
+		color: #e6e6ea;
+		line-height: 56px;
+		text-align: center;
+	}
+
+	.tp-hint {
+		font-size: 11px;
+		color: #ffb454;
+		text-align: center;
+		margin-top: 4px;
+	}
+
+	.tp-hint-ok {
+		color: #75757f;
+	}
+
+	.tp-btns {
+		flex-direction: row;
+		margin-top: 14px;
+	}
+
+	.tp-btn {
+		flex: 1;
+		height: 40px;
+		border-radius: 20px;
+		align-items: center;
+		justify-content: center;
+		margin-left: 5px;
+		margin-right: 5px;
+	}
+
+	.tp-btn-off {
+		background-color: #2a2a32;
+	}
+
+	.tp-btn-ok {
+		background-color: #00d4ff;
+	}
+
+	.tp-btn-t {
+		font-size: 13px;
+		color: #e6e6ea;
+	}
+
+	.tp-btn-hover {
+		opacity: 0.8;
 	}
 
 	.seg {

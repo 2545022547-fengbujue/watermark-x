@@ -162,7 +162,60 @@ export function cleanAddress(addr: string): string {
 			}
 		}
 	}
+
+	// 4) 非相邻重复机构名折叠（v3.3）：
+	// formatted_address 形如「…新店镇福州市中医院北门丰巢柜福州市中医院(五四北院区)」，
+	// 前段是行政区划+地标，末尾 POI 名又把机构名拼了一次。第 3 步只管相邻重复，管不到这种
+	// 隔着「北门丰巢柜」的非相邻重复。只认「后一次重复紧跟括号或已到串尾」这一种 POI 追加特征，
+	// 避免把两段真实同名道路/机构误折叠。删后一次、保留前一次，并把括号移到前一次机构名之后
+	// ——括号修饰的是机构（「(五四北院区)」属于中医院），不能留在「北门丰巢柜」后面，
+	// 否则越具体的地点反而跑到前面，违反「省市→区→镇→机构→院区→门→柜」的语义顺序。
+	s = foldRepeatedOrg(s)
 	return s.trim()
+}
+
+/** 机构名后缀词：用于识别「以机构收尾」的重复主体 */
+const ORG_WORDS = ['医院', '大厦', '学院', '大学', '中心', '酒店', '广场', '银行', '学校', '公司', '集团',
+	'卫生院', '服务站', '门诊部', '纪念馆', '博物馆', '图书馆', '体育馆', '幼儿园', '公寓', '宾馆', '饭店',
+	'新村', '小区', '园区', '科技园', '工业园', '产业园', '软件园', '营业部', '门市部', '事务所', '研究所',
+	'工作室', '文化馆', '街道', '超市', '药店', '公园']
+
+/** 见 cleanAddress 第 4 步：折叠「机构名…机构名(院区)」这种非相邻重复 */
+function foldRepeatedOrg(s: string): string {
+	const cands: string[] = []
+	for (let i = 0; i < s.length; i++) {
+		for (let k = 0; k < ORG_WORDS.length; k++) {
+			const o = ORG_WORDS[k]
+			if (s.substring(i, i + o.length) !== o) continue
+			const end = i + o.length
+			for (let len = o.length + 2; len <= o.length + 6 && len <= 8; len++) {
+				const st = end - len
+				if (st < 0) break
+				cands.push(s.substring(st, end))
+			}
+		}
+	}
+	cands.sort((a, b) => b.length - a.length)
+	for (let n = 0; n < cands.length; n++) {
+		const cand = cands[n]
+		if (cand.length < 5) continue
+		const first = s.indexOf(cand)
+		if (first < 0) continue
+		const second = s.indexOf(cand, first + cand.length)
+		if (second < 0) continue
+		// 两处都带括号 = 两个不同网点/院区（工商银行(分行)…(支行)、东南眼科医院(西环南路)…(台江院区)），
+		// 不是 POI 拼接重复，折叠会篡改语义。真实语料验证发现，不能只看后一次带括号。
+		const firstTail = s.substring(first + cand.length)
+		if (firstTail.length > 0 && (firstTail.charAt(0) === '(' || firstTail.charAt(0) === '（')) continue
+		const tail = s.substring(second + cand.length)
+		// 后一次重复必须紧跟括号或到串尾，才算 POI 名追加；同名道路/机构各有门牌的不动
+		if (tail.length > 0 && tail.charAt(0) !== '(' && tail.charAt(0) !== '（') continue
+		// [前缀][机构][门/柜等细节][机构][括号] -> [前缀][机构][括号][门/柜等细节]
+		// 括号前移到机构名后，具体地点自然落到末尾；tail 为空时等价于只删后一次机构名。
+		s = s.substring(0, first + cand.length) + tail + s.substring(first + cand.length, second)
+		return s
+	}
+	return s
 }
 
 /** 去掉地址里常见的分隔标点，用于重复文本的宽松比对 */
@@ -652,6 +705,23 @@ function amapAround(keyword: string, lat: number, lon: number): Promise<PoiItem[
 		'&keywords=' + encodeURIComponent(keyword) +
 		'&radius=50000&offset=' + PAGE_SIZE + '&page=1&extensions=base'
 
+	return amapGetJson(url, true).then((body) => parsePois(body.pois))
+}
+
+/**
+ * 附近地点：进选点页还没输入关键词时，先把身边的几个 POI 列出来。
+ *
+ * 走高德 place/around：keywords 与 types 都留空时官方默认返回
+ * 餐饮(050000)/生活服务(070000)/商务住宅(120000)，正好覆盖「单位/小区/商店」这类
+ * 打卡常选地点；sortrule=distance 按距离由近到远排。radius 取 3km，避免列出太远的。
+ * 不复用 amapAround（它带关键词），避免把「附近」当关键词搜。
+ */
+export function searchNearby(lat: number, lon: number): Promise<PoiItem[]> {
+	if (lat === 0 && lon === 0) return Promise.resolve([])
+	const url =
+		AMAP_BASE + '/place/around?key=' + AMAP_WS_KEY +
+		'&location=' + lon + ',' + lat +
+		'&radius=3000&offset=' + PAGE_SIZE + '&page=1&sortrule=distance&extensions=base'
 	return amapGetJson(url, true).then((body) => parsePois(body.pois))
 }
 

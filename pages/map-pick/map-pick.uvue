@@ -17,6 +17,7 @@
 
 		<!-- 结果列表：整屏上下滑，点一条直接选中 -->
 		<scroll-view class="list" scroll-y="true">
+			<text v-if="items.length > 0" class="group-tip">{{ keyword.length > 0 ? '搜索结果' : '附近地点' }}</text>
 			<view
 				v-for="(p, i) in items"
 				:key="i"
@@ -42,7 +43,7 @@
 </template>
 
 <script setup lang="ts">
-	import { searchPlaces, cleanAddress, distanceMeters, PoiItem } from '../../utils/geo'
+	import { searchPlaces, searchNearby, cleanAddress, distanceMeters, PoiItem } from '../../utils/geo'
 	// #ifdef APP-ANDROID
 	import { getLocationOnce, LocationResult } from '../../uni_modules/wm-amap-location'
 	// #endif
@@ -116,6 +117,7 @@
 				myLat.value = res.lat
 				myLon.value = res.lon
 				hasMyLoc.value = true
+				loadNearby()
 			}
 		})
 		// #endif
@@ -128,6 +130,7 @@
 				myLat.value = pos.latitude
 				myLon.value = pos.longitude
 				hasMyLoc.value = true
+				loadNearby()
 			},
 			fail: (_e) => {
 				// 定位失败保持未定位状态，用户仍可搜索选点
@@ -136,12 +139,34 @@
 		// #endif
 	}
 
+	/** 定位成功后自动列出身边几个地点，省得进页先打字 */
+	let nearbySeq = 0
+	function loadNearby(): void {
+		nearbySeq = nearbySeq + 1
+		const mine = nearbySeq
+		searchNearby(myLat.value, myLon.value)
+			.then((list) => {
+				// 用户可能已经开始搜索：只在输入框还空着时填附近列表，别覆盖搜索结果
+				if (mine !== nearbySeq || keyword.value.trim().length > 0) return
+				pois.value = list
+			})
+			.catch((_e: Error) => {
+				// 附近地点拿不到就留空，用户仍可手动搜索
+			})
+	}
+
+	// 请求序号：输入快时会有多个请求同时飞，只认最后一个的结果
+	let seq = 0
+
 	/** 输入停下来 300ms 自动搜，不用按键盘上的搜索键 */
 	let timer: any = null
 	watch(keyword, () => {
 		if (timer != null) clearTimeout(timer)
 		if (keyword.value.trim().length === 0) {
-			pois.value = []
+			// 清空搜索框回到附近列表：递增序号让在飞的旧搜索作废，别等它回来覆盖
+			seq = seq + 1
+			loading.value = false
+			loadNearby()
 			searched.value = false
 			return
 		}
@@ -159,9 +184,6 @@
 		if (k.length === 0) return
 		runSearch(k)
 	}
-
-	// 请求序号：输入快时会有多个请求同时飞，只认最后一个的结果
-	let seq = 0
 
 	function runSearch(k: string): void {
 		seq = seq + 1
@@ -284,9 +306,10 @@
 </script>
 
 <style>
+	/* 与设置页同一套浅色配色：本页此前硬编码深色（#08080a），与系统深色模式无关 */
 	.page {
 		flex: 1;
-		background-color: #08080a;
+		background-color: #FFFFFF;
 	}
 
 	.search-bar {
@@ -299,25 +322,27 @@
 		flex: 1;
 		flex-direction: row;
 		align-items: center;
-		height: 38px;
-		background-color: #17171c;
-		border-radius: 19px;
+		height: 42px;
+		background-color: #F5F6F7;
+		border-radius: 21px;
 		padding: 0 14px;
 	}
 
 	.search-input {
 		flex: 1;
-		font-size: 14px;
-		color: #e6e6ea;
+		height: 42px;
+		background-color: transparent;
+		font-size: 16px;
+		color: #1A1A1A;
 	}
 
 	.ph {
-		color: #45454e;
+		color: #86909C;
 	}
 
 	.clear {
-		font-size: 15px;
-		color: #5a5a64;
+		font-size: 18px;
+		color: #86909C;
 		padding-left: 8px;
 	}
 
@@ -331,11 +356,11 @@
 		padding: 12px 16px;
 		border-bottom-width: 1px;
 		border-bottom-style: solid;
-		border-bottom-color: #16161b;
+		border-bottom-color: #F0F1F3;
 	}
 
 	.item-hover {
-		background-color: #121217;
+		background-color: #F5F6F7;
 	}
 
 	.item-main {
@@ -345,18 +370,24 @@
 
 	.item-t {
 		font-size: 15px;
-		color: #e6e6ea;
+		color: #1A1A1A;
 	}
 
 	.item-s {
 		font-size: 12px;
-		color: #6f6f7a;
+		color: #86909C;
 		margin-top: 3px;
 	}
 
 	.item-d {
 		font-size: 12px;
-		color: #6f6f7a;
+		color: #86909C;
+	}
+
+	.group-tip {
+		font-size: 12px;
+		color: #86909C;
+		padding: 12px 16px 4px;
 	}
 
 	.tip {
@@ -366,6 +397,6 @@
 
 	.tip-t {
 		font-size: 12px;
-		color: #45454e;
+		color: #86909C;
 	}
 </style>

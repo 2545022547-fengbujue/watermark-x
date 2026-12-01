@@ -16,9 +16,9 @@
 			"path": "pages/map-pick/map-pick",
 			"style": {
 				"navigationBarTitleText": "搜索地点",
-				"navigationBarBackgroundColor": "#08080A",
-				"navigationBarTextStyle": "white",
-				"backgroundColor": "#08080A"
+				"navigationBarBackgroundColor": "#FFFFFF",
+				"navigationBarTextStyle": "black",
+				"backgroundColor": "#FFFFFF"
 			}
 		},
 		{
