@@ -1,7 +1,7 @@
 <script setup>
 	import { promptUpdate } from './utils/updater'
 	import { loadPersisted, logI, persist } from './utils/logger'
-	import { cleanStaleApk } from './utils/download-hub'
+	import { cleanStaleApk, downloadDebugState } from './utils/download-hub'
 
 	// #ifdef APP-ANDROID || APP-HARMONY
 	let firstBackTime = 0
@@ -18,6 +18,7 @@
 		} catch (e) {
 			logI('APP', '启动（版本信息读取失败）')
 		}
+		logI('UPD-DIAG', 'App Launch 下载状态 ' + downloadDebugState())
 
 		// 覆盖安装后首次启动：上次下载的安装包已装完，立即删除（含历史泄漏的临时安装包）；
 		// 同时清掉上一会话遗留的水印中间图与相机快照——启动这一刻没有任何照片被引用。
@@ -33,12 +34,19 @@
 	onAppShow(() => {
 		console.log('App Show')
 		logI('APP', '进入前台')
+		logI('UPD-DIAG', 'App 进入前台时下载状态 ' + downloadDebugState())
 	})
 
 	onAppHide(() => {
 		console.log('App Hide')
 		logI('APP', '退到后台')
+		logI('UPD-DIAG', 'App 退后台时下载状态 ' + downloadDebugState())
 		persist()
+	})
+
+	// 用户实测浏览器切后台会失败；应用内下载也记录网络变化，区分「断网」与「连接假死」
+	onNetworkStatusChange((res) => {
+		logI('UPD-DIAG', '网络状态变化 connected=' + res.isConnected.toString() + ' type=' + res.networkType + ' 下载状态=' + downloadDebugState())
 	})
 
 	// #ifdef APP-ANDROID || APP-HARMONY

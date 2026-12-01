@@ -19,8 +19,10 @@ type LogEntry = {
 	msg: string
 }
 
-const MAX_MEM = 600
-const MAX_PERSIST = 200
+// 2026-12-01 更新下载诊断：日志点大幅增加，扩大缓冲避免关键上下文被冲掉。
+// 内存 2000 条、持久化 1000 条，单条约 100~200B，storage 占用约 150KB，可接受。
+const MAX_MEM = 2000
+const MAX_PERSIST = 1000
 
 let logs: LogEntry[] = []
 let seq = 0
