@@ -21,7 +21,7 @@
 const UPDATE_BASE = 'https://tencent-yunkaifa2026-d4a512fd020-1409644358.tcloudbaseapp.com/wmx'
 
 import { logI, logW, logE } from './logger'
-import { startDownload } from './download-hub'
+import { startDownload, downloadInBrowser } from './download-hub'
 // #ifdef APP-HARMONY
 import { hmOpenUrl, hmMarketUpdate } from '../uni_modules/wm-hm-compose'
 // #endif
@@ -190,6 +190,47 @@ export function promptUpdateManual(): void {
 	})
 }
 
+/**
+ * 立即更新后让用户选下载通道（2026-12-01 用户要求）。
+ *
+ * 背景：应用内 downloadFile 在发版后 CDN 首次回源时多次卡 0%，反复重试无效。
+ * 系统浏览器自带断点续传、不受应用内网络栈影响，是最可靠的通道，排第一。
+ * 应用内下载保留（有进度条、下完自动拉起安装器），作为备选。
+ */
+function chooseDownloadWay(info: UpdateInfo): void {
+	uni.showActionSheet({
+		title: '选择下载方式',
+		itemList: ['浏览器下载', '应用内下载'],
+		cancelText: '稍后',
+		success: (r) => {
+			if (r.tapIndex === 0) {
+				logI('UPD', '用户选浏览器下载')
+				// #ifdef APP-ANDROID
+				// 直接传 info，不必先启动应用内下载任务
+				downloadInBrowser(info)
+				// #endif
+				// #ifdef APP-HARMONY
+				// 鸿蒙不装 APK，走浏览器下载页；hmOpenUrl 已在文件顶部按平台导入
+				hmOpenUrl(HM_UPDATE_PAGE)
+				// #endif
+			} else if (r.tapIndex === 1) {
+				logI('UPD', '用户选应用内下载')
+				downloadAndInstall(info)
+			}
+		},
+		fail: (e) => {
+			const msg = str(e != null ? e.errMsg : '')
+			// 只有用户主动取消才重弹；API 本身调用失败时重弹会无限循环
+			if (info.force && msg.indexOf('cancel') >= 0) {
+				logI('UPD', '强制更新，重新选择下载方式')
+				chooseDownloadWay(info)
+			} else {
+				logI('UPD', '取消下载方式选择: ' + msg)
+			}
+		}
+	})
+}
+
 function showUpdateDialog(info: UpdateInfo): void {
 	uni.showModal({
 		title: '发现新版本 ' + info.versionName,
@@ -198,7 +239,7 @@ function showUpdateDialog(info: UpdateInfo): void {
 		cancelText: info.force ? '' : '下次再说',
 		showCancel: !info.force,
 		success: (r) => {
-			if (r.confirm) downloadAndInstall(info)
+			if (r.confirm) chooseDownloadWay(info)
 			else if (info.force) {
 				// 强制更新：取消也不放行，再次弹窗
 				uni.showModal({
@@ -206,7 +247,7 @@ function showUpdateDialog(info: UpdateInfo): void {
 					content: '当前版本过旧，必须更新后才能继续使用。',
 					showCancel: false,
 					confirmText: '立即更新',
-					success: () => downloadAndInstall(info)
+					success: () => chooseDownloadWay(info)
 				})
 			}
 		}

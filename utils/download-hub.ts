@@ -126,9 +126,13 @@ export function runInBackground(): void {
 	uni.showToast({ title: '后台下载中', icon: 'none', duration: 1200 })
 }
 
-/** 用系统浏览器下载（弹层在「两次尝试都无字节」时才露出这个入口） */
-export function downloadInBrowser(): void {
-	const url = curInfo != null ? curInfo.url : ''
+/**
+ * 用系统浏览器下载。两处入口共用：
+ *   1) 更新弹层直接选「浏览器下载」——传 info，不必先启动应用内下载任务；
+ *   2) 进度弹层两次尝试都无字节时的兜底按钮——沿用 curInfo。
+ */
+export function downloadInBrowser(info?: UpdateInfo): void {
+	const url = (info != null && info.url.length > 0) ? info.url : (curInfo != null ? curInfo.url : '')
 	if (url.length === 0) return
 	// #ifdef APP-ANDROID
 	const ok = openExternalUrl(url)
