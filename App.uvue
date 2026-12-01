@@ -1,7 +1,7 @@
 <script setup>
 	import { promptUpdate } from './utils/updater'
 	import { loadPersisted, logI, persist } from './utils/logger'
-	import { cleanStaleApk, downloadDebugState } from './utils/download-hub'
+	import { cleanStaleApk, downloadDebugState, requestNotifyPermissionOnce } from './utils/download-hub'
 
 	// #ifdef APP-ANDROID || APP-HARMONY
 	let firstBackTime = 0
@@ -24,6 +24,11 @@
 		// 同时清掉上一会话遗留的水印中间图与相机快照——启动这一刻没有任何照片被引用。
 		// 延后 800ms：清扫是同步递归扫四个目录，先让首屏和定位跑起来，别挤在启动路径上
 		setTimeout(() => cleanStaleApk(true), 800)
+
+		// 通知权限（Android 13+）空闲时申请一次，与更新下载完全解耦。
+		// 绝不放在下载流程里——现场日志证明它会把 downloadFile 卡死导致进度永远 0。
+		// 1200ms：晚于首屏定位与清扫，不抢启动路径；失败/不回调都被函数内部兜底吞掉。
+		setTimeout(() => requestNotifyPermissionOnce(), 1200)
 
 		// 启动 2 秒后检测更新（云端 version.json 比对 versionCode，弹窗确认后下载安装）
 		setTimeout(() => {

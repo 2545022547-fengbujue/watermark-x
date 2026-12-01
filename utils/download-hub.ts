@@ -75,6 +75,54 @@ export function downloadDebugState(): string {
 	return s(state())
 }
 
+/**
+ * 通知权限申请（Android 13+ POST_NOTIFICATIONS）——与下载完全解耦。
+ *
+ * 2026-12-01 根因修复：原先此调用放在 attemptDownload 的 downloadFile 之前，
+ * 现场日志显示 requestSystemPermission 在某种状态下不回调，把整个下载函数同步截断
+ * （task 一直 N、进度永远 0）。现改为 App 启动后空闲时调一次，失败/不回调都无所谓：
+ * ①原生通知栏更新本就有 areNotificationsEnabled 检查，未授权静默跳过；
+ * ②进度弹层照常显示，用户下载不受任何影响。因此这里不需要 success/fail 去做任何事，
+ * 只记日志，且加 3s 超时兜底防止万一不回调留下悬挂引用。
+ */
+let notifyPermRequested = false
+export function requestNotifyPermissionOnce(): void {
+	if (notifyPermRequested) return
+	notifyPermRequested = true
+	// #ifdef APP-ANDROID
+	d('请求通知权限（与下载解耦，失败不影响下载）')
+	let done = false
+	const guard = setTimeout(() => {
+		if (!done) {
+			done = true
+			d('通知权限 3s 无回调，放弃等待（下载不受影响）')
+		}
+	}, 3000)
+	try {
+		uni.requestSystemPermission({
+			permissions: ['android.permission.POST_NOTIFICATIONS'],
+			success: (res) => {
+				done = true
+				clearTimeout(guard)
+				const n = res.grantedList != null ? res.grantedList.length : 0
+				d('通知权限 granted=' + n.toString())
+				logI('UPD', '通知权限已授权 ' + n.toString() + ' 项')
+			},
+			fail: (err) => {
+				done = true
+				clearTimeout(guard)
+				d('通知权限请求失败 err=' + s(err))
+				logW('UPD', '通知权限请求失败（不影响下载）')
+			}
+		})
+	} catch (e) {
+		done = true
+		clearTimeout(guard)
+		d('通知权限调用抛异常 err=' + s(e))
+	}
+	// #endif
+}
+
 export const dlVisible = ref(false)
 export const dlPercent = ref(0)
 export const dlSizeText = ref('')
@@ -272,23 +320,15 @@ function attemptDownload(): void {
 	}
 	logI('UPD', '开始下载#' + attempt + ': ' + url + (useFixedPath ? ' -> ' + APK_PATH : ' -> 临时目录'))
 
-	// 通知栏进度条是「后台运行」的唯一可见入口。已授权时系统不弹框、零打扰；
-	// 首次下载会请求一次 POST_NOTIFICATIONS（Android 13+ 必需），拒绝不阻塞下载
-	if (attempt === 1) {
-		d('准备请求 POST_NOTIFICATIONS 权限')
-		uni.requestSystemPermission({
-			permissions: ['android.permission.POST_NOTIFICATIONS'],
-			success: (res) => {
-				d('通知权限回调 grantedList.length=' + (res.grantedList != null ? res.grantedList.length.toString() : 'null'))
-				logI('UPD', '通知权限 granted=' + res.grantedList.length.toString())
-			},
-			fail: (_err) => {
-				d('通知权限请求失败 err=' + s(_err))
-				logW('UPD', '通知权限请求失败')
-			}
-		})
-	}
-
+	// 【2026-12-01 根因修复】通知权限申请绝不能放在下载关键路径上。
+	// 现场 UPD-DIAG 铁证：日志停在「准备请求 POST_NOTIFICATIONS 权限」，之后
+	// armStallTimer/uni.downloadFile 一条都没执行，task 一直 N —— requestSystemPermission
+	// 在某种状态下（权限弹窗未回调/被系统策略接管）直接把 attemptDownload 同步截断了，
+	// 导致 25MB 包从未开始下载、进度永远 0。且只在 attempt===1 执行，正好解释
+	// 「第一次下载必卡、重试偶尔好」的规律。
+	// 修法：下载流程里彻底删除该调用；通知栏只是「锦上添花」（原生侧 updateDownloadNotification
+	// 本就 areNotificationsEnabled 检查、未授权静默跳过，不阻塞下载）。权限改由 App 启动后
+	// 单独空闲申请（requestNotifyPermissionOnce），与下载完全解耦。
 	d('武装看门狗 STALL_MS=' + STALL_MS.toString() + 'ms')
 	armStallTimer()
 

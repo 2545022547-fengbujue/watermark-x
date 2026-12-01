@@ -5,7 +5,7 @@
 			<view class="spacer"></view>
 			<text class="btn" @click="runDiag">自检</text>
 			<text class="btn" @click="copyAll">复制</text>
-			<text class="btn accent" @click="exportAndShare">导出分享</text>
+			<text class="btn accent" @click="exportAndShare">导出</text>
 			<text class="btn danger" @click="clearAll">清空</text>
 		</view>
 		<scroll-view class="list" scroll-y="true">
@@ -24,7 +24,7 @@
 
 	function refresh(): void {
 		logText.value = dumpRecent(150)
-		countText.value = '共 ' + logCount().toString() + ' 条（页面显示最近 150 条，复制导出全量）'
+		countText.value = logCount().toString() + ' 条'
 	}
 
 	/**
@@ -81,7 +81,7 @@
 			data: dumpLogs(),
 			success: () => {
 				logI('UI', '日志已复制到剪贴板')
-				uni.showToast({ title: '已复制全部日志', icon: 'none' })
+				uni.showToast({ title: '已复制', icon: 'none' })
 				refresh()
 			},
 			fail: () => {
@@ -122,7 +122,7 @@
 		} catch (e: any) {
 			const msg = e != null && e.message != null ? e.message : '未知错误'
 			logE('UI', '日志导出失败: ' + msg)
-			uni.showToast({ title: '导出失败，已复制到剪贴板', icon: 'none' })
+			uni.showToast({ title: '导出失败，已复制', icon: 'none' })
 			uni.setClipboardData({ data: dumpLogs() })
 			return
 		}
@@ -137,7 +137,7 @@
 			fail: (e) => {
 				const msg = e != null && e.errMsg != null ? e.errMsg : ''
 				logE('UI', '分享失败: ' + msg)
-				uni.showToast({ title: '分享不可用，日志已复制到剪贴板', icon: 'none' })
+				uni.showToast({ title: '分享不可用，已复制', icon: 'none' })
 				uni.setClipboardData({ data: dumpLogs() })
 			}
 		})
@@ -165,7 +165,7 @@
 	.bar {
 		flex-direction: row;
 		align-items: center;
-		padding: 10px 14px;
+		padding: 10px 12px;
 	}
 
 	.cnt {
@@ -180,7 +180,7 @@
 	.btn {
 		color: #4A9EFF;
 		font-size: 14px;
-		padding: 6px 10px;
+		padding: 6px 7px;
 	}
 
 	.accent {
