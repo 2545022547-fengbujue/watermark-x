@@ -47,8 +47,28 @@ let task: DownloadTask | null = null
 let aborted = false
 let lastMs = 0
 let lastBytes = 0
+/** 是否收到过任何非零字节，仅用于日志区分「没连上」和「下载慢」 */
+let gotBytes = false
+/**
+ * 最后一次字节增长的时刻。看门狗用它判定「停滞」，而不是「是否收到过字节」。
+ *
+ * 旧版判据 lastBytes > 0：只要收到过一字节（CDN 回源头部的几 KB 也算），
+ * 之后哪怕彻底停滞也永不换通道 —— 表现为发版后第一次下载新 APK 时进度卡 0、
+ * 重试和清数据都无效（每次都是同一段回源字节）。改成心跳后，只要 STALL_MS 内
+ * 字节没增长就判定停滞、换通道，才覆盖「收到几字节后卡死」这一类。
+ */
+let lastProgressMs = 0
 let stallTimer: number | null = null
 let attempt = 0
+/**
+ * 每次尝试分配唯一序号。
+ *
+ * 底层 downloadFile 的 abort() = OkHttp call.cancel()，会触发 onFailure → onComplete，
+ * 而 onComplete 经 Handler 异步投递主线程（javap 验证 5.36 SDK 字节码）。
+ * 看门狗 abort 旧任务后立刻启动新任务，旧任务的 fail 回调随后才到；
+ * 若回调不校验身份，就会 hideLayer() 把新任务 abort、并清掉新看门狗 —— 表现为进度卡 0。
+ */
+let taskSeq = 0
 let curInfo: UpdateInfo | null = null
 /** 用户点了「后台运行」：重试时不要再把弹层弹回来 */
 let bgMode = false
@@ -135,6 +155,7 @@ function attemptDownload(): void {
 	const info = curInfo
 	if (info == null) return
 	attempt += 1
+	const mySeq = ++taskSeq
 	const useFixedPath = attempt === 1
 	if (!bgMode) dlVisible.value = true
 	dlPercent.value = 0
@@ -144,6 +165,8 @@ function attemptDownload(): void {
 	dlStalled.value = false
 	lastMs = Date.now()
 	lastBytes = 0
+	gotBytes = false
+	lastProgressMs = Date.now()
 	if (useFixedPath) cleanStaleApk()
 	// 重试时加随机参数：绕开可能卡住的 CDN 边缘缓存条目（同 URL 换连接不一定换节点）
 	const url = attempt > 1
@@ -175,9 +198,11 @@ function attemptDownload(): void {
 				filePath: APK_PATH,
 				timeout: 480000,
 				success: (res) => {
+					if (mySeq !== taskSeq) return
 					onSuccess(res.statusCode, res.tempFilePath)
 				},
 				fail: (err) => {
+					if (mySeq !== taskSeq) return
 					onFail(err.errMsg)
 				}
 			})
@@ -186,16 +211,18 @@ function attemptDownload(): void {
 				url: url,
 				timeout: 480000,
 				success: (res) => {
+					if (mySeq !== taskSeq) return
 					onSuccess(res.statusCode, res.tempFilePath)
 				},
 				fail: (err) => {
+					if (mySeq !== taskSeq) return
 					onFail(err.errMsg)
 				}
 			})
 		}
 	} catch (e) {
 		logE('UPD', 'downloadFile 调用异常: ' + String(e))
-		onFail('调用异常')
+		if (mySeq === taskSeq) onFail('调用异常')
 		return
 	}
 
@@ -205,17 +232,25 @@ function attemptDownload(): void {
 		return
 	}
 	t.onProgressUpdate((p) => {
+		// 旧任务的迟到进度事件不能覆盖新任务的界面（底层 abort 的回调是异步投递的）
+		if (mySeq !== taskSeq) return
 		const written = p.totalBytesWritten
 		const expected = p.totalBytesExpectedToWrite
-		// 第一个进度事件单独记一条：能区分「下载慢」和「根本没连上」
-		if (lastBytes === 0) {
-			logI('UPD', '首个进度事件 ' + written.toString() + '/' + expected.toString() + ' 字节')
+		// 只有真的收到字节才算「连上了」。底层在响应头到达、body 未开始时会发一次
+		// written=0 的进度事件；若把它当成有字节，看门狗就永远不换通道，进度卡 0 死等。
+		// 发版后第一次下载新 APK 要触发 CDN 回源，正是最容易出这种状态的时候。
+		if (!gotBytes && written > 0) {
+			gotBytes = true
+			logI('UPD', '首个有字节的进度事件 ' + written.toString() + '/' + expected.toString() + ' 字节')
 		}
 		// 百分比只保留一位小数，界面上不需要更细的精度
 		dlPercent.value = Math.round(p.progress * 10) / 10
 		dlSizeText.value = mb(written) + ' / ' + mb(expected) + ' MB'
 		dlHint.value = ''
 		const now = Date.now()
+		// 字节真的增长了才刷新心跳（used > 上次记录）。用 gotBytes 那个「非零」判断不够：
+		// 首字节到达后再无进展，看门狗也必须能识别为停滞。
+		if (written > lastBytes) lastProgressMs = now
 		const dt = now - lastMs
 		if (dt >= 500) {
 			const kbps = (written - lastBytes) / 1024 / (dt / 1000)
@@ -236,8 +271,14 @@ function armStallTimer(): void {
 	stallTimer = setTimeout(() => {
 		stallTimer = null
 		if (aborted) return
-		if (lastBytes > 0) return
-		logW('UPD', '第 ' + n.toString() + ' 次尝试 ' + (STALL_MS / 1000).toString() + 's 无任何字节')
+		// 心跳判据：STALL_MS 内字节还在增长就重新武装看门狗继续等；一次都没增长才换通道。
+		// 不能用「是否收到过字节」（gotBytes/lastBytes）：发版后 CDN 回源常先吐几 KB 就停住，
+		// 那种「收到过但停滞」正是进度卡 0 的真凶，用 gotBytes 会被永久放行。
+		if (Date.now() - lastProgressMs < STALL_MS) {
+			armStallTimer()
+			return
+		}
+		logW('UPD', '第 ' + n.toString() + ' 次尝试 ' + (STALL_MS / 1000).toString() + 's 字节无增长')
 		if (n < MAX_ATTEMPT) {
 			stopTask()
 			attemptDownload()
